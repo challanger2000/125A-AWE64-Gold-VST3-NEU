@@ -1,5 +1,11 @@
 # AKTUELLE VERSION – verbindlicher Stand
 
+## 29.11.2026 — Manueller Bankwechsel: erstes vorhandenes Preset (Quellkandidat, PARTIAL)
+
+Der manuelle Editor-Bankwechsel wählt bei Publikation der neuen Bank das erste adressierbare, aufsteigend sortierte Bank-0-Preset auch dann, wenn die alte Programmnummer in der neuen Bank vorhanden ist. Kein Auffüllen von lückenhaften Banken. Identische unveränderte Bank (Pfad und Digest) bleibt ein No-op; Projektrecall und Reaktivierung behalten die bisherige Auswahlpolitik, Recall setzt weiterhin ausdrücklich die gespeicherte Programmnummer. Keine Änderungen an MIDI-Transport, Engine, DSP, P165-Artwork, Ressourcen oder Bankladeprotokoll. Erfolgreicher Resident-Wechsel und Runtime-Ersatz setzen wie zuvor initialProgramSent_ zurück. Unveränderte bestehende Fehler-/Quarantänepfade.
+
+Lokaler isolierter C++20-Policytest mit g++ -O2 -Wall -Wextra -Werror: 49.024 gültige kombinatorische Fälle plus vier gezielte Gegenproben PASS. Das beweist nur die Auswahlentscheidung, nicht den tatsächlichen Editor-/MIDI-/Hostpfad. Neuer nativer Build, tatsächlicher manueller Bankwechsel, sparse Bank, Recall, Fehlwechsel und Performance im finalen Kandidaten NOT RUN. Kein FINAL. Die bisherigen isolierten SF2LIB-Patch-Ergebnisse sind nicht in diesem Quellkandidaten integriert; exakte Patchbytes und Binäridentitäten sind in der wiederhergestellten Sitzung nicht vorhanden. Keine Änderung an proprietären Dateien oder privatem Testpaket. Lose PNGs bleiben bis zum nachgewiesenen GUI-Ressourcenfix erhalten. Kein CI-Fanout für diese Zwischenänderung; ein konsolidierter Build erst nach den übrigen Integrationsarbeiten.
+
 ## 28.11.2026 — Private Praxistestversion: vereinfachte Stichproben und Resident-Standardkandidat (PARTIAL)
 
 Owner-Entscheidung 16:50 MEZ: statt sämtlicher 2778 Screening-Tripel/erweiterter Zonenmatrix vor privater Auslieferung zunächst eine gültige Note/Velocity pro adressierbarem Preset, gezielte weitere Proben nur bei Auffälligkeiten; anschließend längerer eigener Studio-Pro-Praxistest vor öffentlichem Release. Stand 168 Testnoten, 82/926 Bank-0-Presets mit Klangnachweis. 29 nicht adressierbare Nicht-Bank-0-Presets bleiben offen. Die drei begonnenen neuen lokalen Bankstichproben (D4, Bass XXL Four/Five) brachen am Ausführungslimit ab; keine zusätzlichen Messergebnisse oder PASS gezählt.

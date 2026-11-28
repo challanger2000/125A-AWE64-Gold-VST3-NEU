@@ -1,4 +1,5 @@
 #include "DosBoxVst3Shell.hpp"
+#include "PresetPublishPolicy.hpp"
 #include "CreativeMidiBankSelect.hpp"
 #include "CreativeMidiControllers.hpp"
 #include "CreativeEffectMidi.hpp"
@@ -152,8 +153,12 @@ void DosBoxVst3Shell::publishCatalogLocked(AWE125::PresetCatalog&& candidate,
     // share the selection lock; audio reads only under lifecycle lock.
     std::lock_guard<std::mutex> lock(selectionMutex_);
     startedCatalog_=std::move(candidate);
-    if(!startedCatalog_.Find(0,program_.load(std::memory_order_acquire))) {
-        const auto program=startedCatalog_.Entries().front().program;
+    // Only the asynchronous editor request is a manual bank selection.
+    // A recall applies its saved program separately; activation preserves it.
+    const auto previous=program_.load(std::memory_order_acquire);
+    const auto program=guest::publishedProgram(previous,startedCatalog_.Entries().front().program,
+                                                startedCatalog_.Find(0,previous)!=nullptr,editorWorker);
+    if(program!=previous) {
         program_.store(program,std::memory_order_release);
         // The worker must not call SDK parameter observers/GUI code.
         if(!editorWorker)(void)SingleComponentEffect::setParamNormalized(kProgram,program/127.);
