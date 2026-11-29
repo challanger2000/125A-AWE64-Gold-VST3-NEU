@@ -1,8 +1,8 @@
 # AKTUELLE VERSION – verbindlicher Stand
 
-## V1.1 corrective candidate — NO-GO until retest
+## V1.1 partial remediation — NO-GO
 
-Targeted corrections A31-A36, see docs/V11-REMEDIATION-2347049.md. Native and original PCM counterprobes pending. A35 causal hypothesis and owner's repeated rejection remain open. No stable 1.0 changes.
+Exact tested product 71c9a18: A31–A34 targeted checks PASS, repeated WAV state/load checks PASS, original fixed-size PCM PASS, validator 47/47 and tester 41/0/0 under Wine. A35 cold right-channel DC FAIL; 13937db mixer-option attempt rejected by original engine argument preflight and reverted. A36 exact owner lockout remains unconfirmed despite improved diagnostics and retry handling. Full independent audit and Studio Pro/ASIO open. See docs/V11-REMEDIATION-2347049.md. No FINAL or new private package; stable 1.0 unchanged.
 
 ## 29/30.11.2026 — V1.1 adversarial audit NO-GO / PARTIAL
 

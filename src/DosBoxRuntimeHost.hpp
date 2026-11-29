@@ -433,17 +433,6 @@ public:
                 "-set", "midi mpu401=intelligent",
                 "-set", "mixer rate=44100",
             };
-            // The DOSBox game-oriented DC-bias integrator retains charge
-            // from the original guest's initialization before UART/PCM
-            // readiness. Its slow recovery emits a measurable right-channel
-            // offset during the first short WAV after cold activation.
-            // Use the existing upstream mixer property (OnlyAtStart).
-            // Preserve original EMU8000 output rather than adding a host
-            // filter, muting notes, or delaying readiness. No engine rebuild.
-            if(authenticGuest_){
-                argvStorage_.push_back("-set");
-                argvStorage_.push_back("dc bias correction=false");
-            }
             // In the PRIVATE, SHA-verified original-Creative acceptance only,
             // switch OFF other emulated sound generators. Otherwise a guest
             // PC-speaker/OPL tone could falsely pass as AWE/EMU8000 audio.
