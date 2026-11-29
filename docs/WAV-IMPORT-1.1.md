@@ -45,3 +45,30 @@ Exit 0
 ```
 
 PASS in this exact local original guest scope: stereo separation, C4/octave pitches, held one-shot end and actual embedded playback. NOT VERIFIED: native Windows original guest/ASIO/Studio Pro, interactive OS picker, active WAV import and switching, loops/early note-off across formats, full validator/Test Lab on 1.1, dirty notification across editor close, high-rate SRC. No FULL AUDIT or release authorization. No Engine rebuild; stable Final 1.0 unchanged.
+
+## 29 November — resident SF2 regression and loop counterprobe
+
+Same actual 1.1 product module 0bf9d7c and host ce46153, original runtime unchanged, local Wine/Xvfb 44.1 kHz/512. Existing independent MakeRamSampleSf2.build() and build(resident_b=True) generate different 441/735 Hz looping program-0 banks. Real VST3 active ROM->SF2->SF2 B->SF2 A, previous note held at each switch. Results:
+
+```
+RESIDENT_TONE HZ=441 RMS=0.0275148 IDLE=5.78452e-05 RATIO=117.627
+RESIDENT_CHANGE INDEX=1 MS=94.3564 STATE=MATCH
+RESIDENT_TONE HZ=735 RMS=0.0289381 IDLE=6.10352e-05 RATIO=119.835
+RESIDENT_CHANGE INDEX=2 MS=83.4402 STATE=MATCH
+RESIDENT_TONE HZ=441 RMS=0.0275143 IDLE=9.15527e-05 RATIO=118.23
+REAL_VST3_RESIDENT_SWITCH_PCM_STATE_PASS
+Exit 0
+```
+Sparse invalid state, legacy external state migration and voice-control state tests also pass in this run. No actual active WAV import claimed: this is a legacy SF2 regression, not a GUI WAV-switch proof.
+
+Adversarial one-shot test oracle: copy native-imported-state.bin, change ONLY the two SF2 sampleModes generators from 0 to 1 and loop bounds to [300,132000) relative to each channel (whole periods for both tones), recalculate SHA-256, keep original fixture and source-deleted path unchanged. Actual embedded restore and playback through original guest:
+
+```
+WAV_PCM KEY=60 CH=0 RMS=0.0391708 TAIL=0.0392193 CHANNEL_RATIO=117.821 TONE_FRACTION=0.998891
+WAV_PCM KEY=60 CH=1 RMS=0.0411962 TAIL=0.0412357 CHANNEL_RATIO=116.985 TONE_FRACTION=0.998445
+WAV_PCM KEY=72 CH=0 RMS=0.0425083 TAIL=0.0424936 CHANNEL_RATIO=1475.83 TONE_FRACTION=1.00019
+WAV_PCM KEY=72 CH=1 RMS=0.0487536 TAIL=0.0487378 CHANNEL_RATIO=1474.24 TONE_FRACTION=0.999994
+SYNTHETIC_VST3_HOST_PCM_FAILURE: WAV PCM stereo pitch or one-shot contract
+Exit 1 (EXPECTED negative control)
+```
+Both channels continue at held-note tail windows (where unlooped fixture settled to RMS 0.00012207). This proves original guest honors embedded loop mode and existing one-shot oracle detects unexpected continued playback. It is not a PASS of the one-shot test on the intentionally altered fixture, nor a full end-to-end WAV smpl metadata import test. Native OS modal, active WAV import/recall, exact loop boundary and early note-off, editor-close dirty notification, native Windows ASIO/Studio Pro, full validator/Test Lab remain NOT VERIFIED. No source/engine changes, no CI build.
