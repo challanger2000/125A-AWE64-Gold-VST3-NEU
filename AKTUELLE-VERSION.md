@@ -1,8 +1,8 @@
 # AKTUELLE VERSION – verbindlicher Stand
 
-## 29.11.2026 — WAV owner QA PASS, PCB DIM / ISA audition candidate (NOT VERIFIED)
+## 29.11.2026 — V1.1 PCB DIM / ISA targeted native and original-guest qualification PASS; private candidate
 
-Owner-provided actual native Windows Plugin Tester 0.3.3: 41/0/0, Steinberg validator 47/47 on WAV baseline 8e8b2a8; generic multi-instance controller oracle NOT TESTED. Authorized follow-up adds UI-only dim and four finite audition notes via original guest MIDI path. Portable policy optimized and ASan/UBSan PASS. New native GUI, PCM, WAV regression and Studio Pro NOT RUN. See docs/WAV-IMPORT-1.1.md.
+Exact product 23470492fb597cdbdfbd68439039d75d3f352067, module SHA256 6ab928fb797e9c301fbc208a5888311bd7cfb4d91dc61183659f30e22aa20f49, original Engine unchanged 11353683854937df4690355b88fb85cfbac3395d1fc14a3021097909121a4ad4. Windows build 46313472728 and native WAV state/GUI regression PASS. Targeted native run 46316180182 PASS (real editor pixels, actual ABI note order and synthetic PCM). Restored Wine 10.0 exact original Creative runtime test PASS, all four contact pitches, stereo and settled release, zero audio/MIDI drops and underruns. Exact SDK validator 47/47 PASS under Wine. Generic tester v0.3.3 native 41/0/0 belongs to prior WAV baseline 8e8b2a8, not new binary. See docs/ISA-PCB-NATIVE-AUDIT.md for measured scope and remaining NOT VERIFIED items. Private candidate for owner Studio Pro acceptance, not FINAL. Frozen 1.0.0 untouched.
 
 ## 29.11.2026 — WAV completion candidate (NOT VERIFIED)
 
