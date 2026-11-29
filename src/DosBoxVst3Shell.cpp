@@ -990,7 +990,7 @@ tresult PLUGIN_API DosBoxVst3Shell::setState(IBStream* stream) {
     }
     const RecallControls recall{volume,effects,sends,controls};
     editorBankLoad_.cancelAndJoin();
-    return requestSoundFont(selected,image[6],image[4]>=6?&expected:nullptr,&recall,embedded)?kResultOk:kResultFalse;
+    return requestSoundFont(selected,image[6],image[4]>=6?&expected:nullptr,&recall,nullptr,embedded)?kResultOk:kResultFalse;
 }
 tresult PLUGIN_API DosBoxVst3Shell::setComponentState(IBStream* stream) {
     return setState(stream);
