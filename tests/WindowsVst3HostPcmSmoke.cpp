@@ -40,6 +40,75 @@
 #include <string>
 #include <set>
 #include <thread>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <cwchar>
+#include <commdlg.h>
+#include <dlgs.h>
+
+struct WavPickerProbe {
+    DWORD uiThread;
+    std::wstring name;
+    std::atomic<bool> submitted{false};
+    static BOOL CALLBACK locate(HWND w,LPARAM p){
+        auto& self=*reinterpret_cast<WavPickerProbe*>(p);
+        wchar_t cls[64]{};
+        if(!GetClassNameW(w,cls,64)||std::wcscmp(cls,L"#32770")||!IsWindowVisible(w)||!GetDlgItem(w,IDOK))return TRUE;
+        DWORD_PTR ignored=0;
+        if(!SendMessageTimeoutW(w,CDM_SETCONTROLTEXT,edt1,reinterpret_cast<LPARAM>(self.name.c_str()),SMTO_ABORTIFHUNG,1000,&ignored))return TRUE;
+        if(!PostMessageW(w,WM_COMMAND,MAKEWPARAM(IDOK,BN_CLICKED),reinterpret_cast<LPARAM>(GetDlgItem(w,IDOK))))return TRUE;
+        self.submitted.store(true);return FALSE;
+    }
+    void run(){
+        const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(8);
+        while(!submitted.load()&&std::chrono::steady_clock::now()<until){
+            EnumThreadWindows(uiThread,locate,reinterpret_cast<LPARAM>(this));
+            if(!submitted.load())std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        }
+    }
+};
+static std::uint32_t probe32(const std::vector<std::uint8_t>& b,std::size_t p){
+    if(p+4>b.size())return 0xffffffffu;
+    return std::uint32_t(b[p])|(std::uint32_t(b[p+1])<<8)|(std::uint32_t(b[p+2])<<16)|(std::uint32_t(b[p+3])<<24);
+}
+static std::vector<std::uint8_t> probeRead(const std::filesystem::path& path){
+    std::ifstream f(path,std::ios::binary);
+    return {std::istreambuf_iterator<char>(f),std::istreambuf_iterator<char>()};
+}
+// Independent exact PCM oracle for test-owned, canonical 3-second stereo
+// PCM16 WAV. Check full channel contents and all SF2 interpolation guards.
+static bool probeWavState(const std::vector<std::uint8_t>& state,const std::vector<std::uint8_t>& wav){
+    constexpr unsigned frames=132300,words=frames+46;
+    if(state.size()<65||state[4]!=7||state[6]!=0||wav.size()!=44+frames*4u)return false;
+    const auto pathLength=probe32(state,25);
+    if(pathLength>32768||state.size()<65u+pathLength)return false;
+    const auto begin=65u+pathLength;
+    if(probe32(state,begin-4)!=state.size()-begin||state.size()-begin<12||
+       std::memcmp(state.data()+begin,"RIFF",4)||std::memcmp(state.data()+begin+8,"sfbk",4))return false;
+    std::size_t pcm=0,headers=0;std::uint32_t pcmBytes=0,headerBytes=0;
+    for(std::size_t i=begin+12;i+8<=state.size();){
+        const auto n=probe32(state,i+4);if(n>state.size()-i-8)return false;
+        if(n>=4&&!std::memcmp(state.data()+i,"LIST",4))for(std::size_t j=i+12;j+8<=i+8+n;){
+            const auto k=probe32(state,j+4);if(k>i+n-j)return false;
+            if(!std::memcmp(state.data()+j,"smpl",4)){pcm=j+8;pcmBytes=k;}
+            if(!std::memcmp(state.data()+j,"shdr",4)){headers=j+8;headerBytes=k;}
+            j+=8+k+(k&1u);
+        }
+        i+=8+n+(n&1u);
+    }
+    if(!pcm||!headers||pcmBytes!=words*4||headerBytes!=138)return false;
+    for(unsigned c=0;c<2;++c){
+        const auto q=headers+c*46;
+        if(probe32(state,q+20)!=c*words||probe32(state,q+24)!=c*words+frames||
+           probe32(state,q+36)!=44100||state[q+40]!=60||state[q+42]!=1-c||
+           state[q+43]!=0||state[q+44]!=(c==0?4:2)||state[q+45]!=0)return false;
+        for(unsigned n=0;n<frames;++n)
+            if(std::memcmp(state.data()+pcm+2*(c*words+n),wav.data()+44+4*n+2*c,2))return false;
+        for(unsigned n=frames;n<words;++n)if(state[pcm+2*(c*words+n)]||state[pcm+2*(c*words+n)+1])return false;
+    }
+    return true;
+}
 
 // Optional visual evidence from the real VSTGUI child HWND, never from a
 // reconstructed image or a desktop-wide capture. Fail on blank captures.
@@ -305,10 +374,11 @@ int main(int argc,char** argv) {
     if(sendPair>65535)return fail("Invalid send test pair");
     const bool dualOriginal=(argc==3 && std::strcmp(argv[2],"--dual-original")==0);
     const bool dualMode=dualOriginal||(argc==3 && std::strcmp(argv[2],"--dual")==0);
-    const bool originalMode=(argc==4 && std::strcmp(argv[2],"--original")==0);
+    const bool wavPlay=(argc==4 && std::strcmp(argv[2],"--wav-play")==0);
+    const bool originalMode=wavPlay||(argc==4 && std::strcmp(argv[2],"--original")==0);
     const bool exclusionMode=(argc==3 && std::strcmp(argv[2],"--negative")==0);
     const bool editorMode=(argc==3 && std::strcmp(argv[2],"--editor")==0);
-    const int originalSeconds=originalMode ? std::atoi(argv[3]) : 0;
+    const int originalSeconds=wavPlay?60:originalMode ? std::atoi(argv[3]) : 0;
     if(!(argc==2 || exclusionMode || editorMode || dualMode || (originalMode && originalSeconds>=15 && originalSeconds<=120)))
         return fail("usage: WindowsVst3HostPcmSmoke.exe Plugin.vst3 [--original 15..120 | --negative]");
     // Private mode runs exclusively on the owner's Windows computer after
@@ -565,6 +635,58 @@ int main(int argc,char** argv) {
                 surface=child;surfaceRect=cr;
             }
             if(!surface)return fail("MOD RESET actual VSTGUI child window missing");
+            if(const char* wave=std::getenv("AWE64_TEST_WAV_FILE")){
+                const auto path=std::filesystem::absolute(std::filesystem::path(wave));
+                const auto original=probeRead(path);
+                const char* stateOut=std::getenv("AWE64_TEST_WAV_STATE_OUT");
+                if(original.size()!=44+132300u*4u||!stateOut||std::filesystem::exists(stateOut))return fail("WAV fixture/output");
+                for(unsigned i=0;i<12;++i)if(controller->setParamNormalized(1100u+i,0.)!=S::kResultOk)return fail("WAV neutral controls");
+                if(controller->setParamNormalized(1001,1.)!=S::kResultOk||
+                   controller->setParamNormalized(1200,4./7.)!=S::kResultOk||
+                   controller->setParamNormalized(1201,2./7.)!=S::kResultOk)return fail("WAV neutral effect settings");
+                WavPickerProbe dialog{GetCurrentThreadId(),path.wstring()};
+                ShowWindow(parent,SW_SHOWNORMAL);SetForegroundWindow(parent);
+                std::thread picker([&]{dialog.run();});
+                const LPARAM xy=MAKELPARAM(static_cast<WORD>(std::lround(940.*surfaceRect.right/1000.)),
+                                          static_cast<WORD>(std::lround(253.*surfaceRect.bottom/708.)));
+                SendMessageW(surface,WM_MOUSEMOVE,0,xy);
+                SendMessageW(surface,WM_LBUTTONDOWN,MK_LBUTTON,xy);
+                SendMessageW(surface,WM_LBUTTONUP,0,xy);
+                picker.join();
+                if(!dialog.submitted.load())return fail("WAV real file dialog not submitted");
+                std::vector<std::uint8_t> saved;
+                const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+                while(std::chrono::steady_clock::now()<until){
+                    while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}
+                    S::MemoryStream state;
+                    if(component->getState(&state)!=S::kResultOk)return fail("WAV GUI state read");
+                    if(state.getSize()>65&&reinterpret_cast<const std::uint8_t*>(state.getData())[4]==7){
+                        const auto* p=reinterpret_cast<const std::uint8_t*>(state.getData());
+                        saved.assign(p,p+state.getSize());break;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                }
+                if(!probeWavState(saved,original))return fail("WAV actual GUI PCM oracle");
+                if(!std::filesystem::remove(path))return fail("WAV fixture deletion");
+                V::IComponent* fresh=nullptr;
+                if(factory->createInstance(info.cid,V::IComponent::iid,reinterpret_cast<void**>(&fresh))!=S::kResultOk||
+                   !fresh||fresh->initialize(&host)!=S::kResultOk)return fail("WAV fresh instance");
+                S::MemoryStream incoming(saved.data(),saved.size()),outgoing;
+                if(fresh->setState(&incoming)!=S::kResultOk||fresh->getState(&outgoing)!=S::kResultOk||
+                   outgoing.getSize()!=static_cast<S::TSize>(saved.size())||
+                   std::memcmp(outgoing.getData(),saved.data(),saved.size()))return fail("WAV GUI source-deleted recall");
+                fresh->terminate();fresh->release();
+                std::ofstream out(stateOut,std::ios::binary);
+                out.write(reinterpret_cast<const char*>(saved.data()),saved.size());out.close();
+                if(!out)return fail("WAV state output write");
+                if(view->removed()!=S::kResultOk||view->setFrame(nullptr)!=S::kResultOk)return fail("WAV editor removal");
+                view->release();DestroyWindow(parent);
+                controller->setComponentHandler(nullptr);controller->release();
+                if(component->terminate()!=S::kResultOk)return fail("WAV component terminate");
+                processor->release();component->release();factory->release();
+                if(!exitDll())return fail("WAV module shutdown");FreeLibrary(module);
+                std::cout<<"REAL_VST3_WAV_GUI_EXACT_STEREO_PCM_SOURCE_DELETED_RECALL_PASS\n";return 0;
+            }
             const auto x=static_cast<WORD>(std::lround(884.*surfaceRect.right/1000.));
             const auto y=static_cast<WORD>(std::lround(586.*surfaceRect.bottom/708.));
             const LPARAM xy=MAKELPARAM(x,y);
@@ -651,7 +773,15 @@ int main(int argc,char** argv) {
         return 0;
     }
     std::vector<std::uint8_t> externalState;
-    if(originalMode) {
+    if(wavPlay){
+        auto saved=probeRead(argv[3]);
+        if(saved.size()<65||saved[4]!=7||saved[6]!=0)return fail("WAV playback requires GUI-derived v7");
+        S::MemoryStream incoming(saved.data(),saved.size()),outgoing;
+        if(component->setState(&incoming)!=S::kResultOk||component->getState(&outgoing)!=S::kResultOk||
+           outgoing.getSize()!=static_cast<S::TSize>(saved.size())||
+           std::memcmp(outgoing.getData(),saved.data(),saved.size()))return fail("WAV embedded playback restore");
+    }
+    if(originalMode&&!wavPlay) {
         if(const char* path=std::getenv("AWE64_TEST_EXTERNAL_SF2")) {
             const std::string source(path);
             if(source.empty()||source.size()>32768)return fail("External test path invalid");
@@ -804,6 +934,62 @@ int main(int argc,char** argv) {
     data.outputs=&output;
     MidiNoteHostEvents midiEvents{};
     data.inputEvents=&midiEvents; // REAL Steinberg VST3 note event bus
+    if(wavPlay){
+        if(hostRate!=44100.||timedNative)return fail("WAV PCM probe fixed 44.1k realtime");
+        using Clock=std::chrono::steady_clock;
+        auto next=Clock::now();
+        auto tick=[&](bool on=false,bool off=false,unsigned key=60){
+            midiEvents.setChord(1,key,100.f/127.f);
+            midiEvents.setEnabled(on||off,off);l.fill(0);r.fill(0);
+            if(processor->process(data)!=S::kResultOk)return false;
+            for(unsigned k=0;k<512;++k)if(!std::isfinite(l[k])||!std::isfinite(r[k]))return false;
+            next=std::max(next,Clock::now()-std::chrono::milliseconds(2));
+            next+=std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(512./44100.));
+            std::this_thread::sleep_until(next);return true;
+        };
+        for(unsigned i=0;i<800;++i)if(!tick())return fail("WAV original guest warmup");
+        constexpr double pi=3.14159265358979323846;
+        auto measure=[&](unsigned key){
+            double own[2]{},cross[2]{},energy[2]{},late[2]{};
+            const double factor=key==60?1.:2.;
+            const unsigned activeEnd=key==60?180:90,tailBegin=key==60?290:160;
+            for(unsigned i=0;i<tailBegin+48;++i){
+                if(!tick(i==0,false,key))return false;
+                for(unsigned c=0;c<2;++c){
+                    const auto& buf=c==0?l:r;
+                    if(i>=tailBegin){for(float v:buf)late[c]+=double(v)*v;continue;}
+                    if(i<32||i>=activeEnd)continue;
+                    double re=0,im=0,ore=0,oim=0;
+                    const double f=(c==0?441.:735.)*factor,other=(c==0?735.:441.)*factor;
+                    for(unsigned k=0;k<512;++k){
+                        const double v=buf[k],a=2*pi*f*k/44100.,b=2*pi*other*k/44100.;
+                        energy[c]+=v*v;re+=v*std::cos(a);im+=v*std::sin(a);ore+=v*std::cos(b);oim+=v*std::sin(b);
+                    }
+                    own[c]+=re*re+im*im;cross[c]+=ore*ore+oim*oim;
+                }
+            }
+            bool pass=true;
+            for(unsigned c=0;c<2;++c){
+                const double rms=std::sqrt(energy[c]/((activeEnd-32)*512.));
+                const double silence=std::sqrt(late[c]/(48.*512));
+                const double ratio=own[c]/std::max(cross[c],1.e-20);
+                const double fraction=2.*own[c]/std::max(512.*energy[c],1.e-20);
+                std::cout<<"WAV_PCM KEY="<<key<<" CH="<<c<<" RMS="<<rms<<" TAIL="<<silence
+                         <<" CHANNEL_RATIO="<<ratio<<" TONE_FRACTION="<<fraction<<"\n";
+                pass=pass&&rms>.002&&ratio>8.&&fraction>.35&&silence<.001&&silence<rms*.1;
+            }
+            if(!tick(false,true,key))return false;
+            for(unsigned i=0;i<64;++i)if(!tick())return false;
+            return pass;
+        };
+        const bool root=measure(60),octave=measure(72);
+        if(processor->setProcessing(false)!=S::kResultOk||component->setActive(false)!=S::kResultOk||
+           component->terminate()!=S::kResultOk)return fail("WAV PCM teardown");
+        processor->release();component->release();factory->release();
+        if(!exitDll())return fail("WAV PCM module teardown");FreeLibrary(module);
+        if(!root||!octave)return fail("WAV PCM stereo pitch or one-shot contract");
+        std::cout<<"REAL_VST3_WAV_EMBEDDED_ORIGINAL_STEREO_PITCH_ONESHOT_PASS\n";return 0;
+    }
     std::uint64_t noteEventsSent=0;
     std::uint64_t noteOffEventsSent=0;
     std::uint64_t nonzero=0,frames=0;
