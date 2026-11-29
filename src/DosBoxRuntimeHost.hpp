@@ -623,6 +623,9 @@ public:
         const auto s=residentMailbox_.state();
         return s!=ResidentState::Booting&&s!=ResidentState::Idle&&s!=ResidentState::Failed;
     }
+    bool residentStartupPending() const noexcept {
+        return residentMode_&&!finished()&&residentMailbox_.state()==ResidentState::Booting;
+    }
     bool residentReloadAvailable() const noexcept {
         return residentMode_&&residentMailbox_.transportOpen()&&!finished()&&ready_&&ready_();
     }
@@ -892,6 +895,7 @@ public:
     void startLegacyMidi() noexcept {if(core_)core_->startLegacyMidi();}
     using ResidentState=DosBoxRuntimeCore::ResidentState;
     bool residentBankChanging() const noexcept {return core_&&core_->residentBankChanging();}
+    bool residentStartupPending() const noexcept {return core_&&core_->residentStartupPending();}
     bool residentReloadAvailable() const noexcept {return core_&&core_->residentReloadAvailable();}
     std::uint8_t stageResidentBank(const std::vector<std::uint8_t>& bytes) {return core_?core_->stageResidentBank(bytes):0;}
     bool beginResidentBank(std::uint8_t slot) noexcept {return core_&&core_->beginResidentBank(slot);}

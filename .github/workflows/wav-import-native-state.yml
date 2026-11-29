@@ -14,6 +14,7 @@ permissions:
   contents: read
 jobs:
   audit-bank-state:
+    needs: portable-remediation
     runs-on: windows-2022
     timeout-minutes: 20
     steps:
@@ -103,10 +104,80 @@ jobs:
           python tests/MakeSyntheticDemoExe.py --help
           Copy-Item tests/MakeSyntheticDemoExe.py wav-probe-stage
           Copy-Item tests/MakeRamSampleSf2.py wav-probe-stage
+      - name: Compile the existing adversarial and repeated WAV hosts
+        shell: pwsh
+        run: |
+          Add-Content CMakeLists.txt 'include(tests/remediation-targets.cmake)'
+          cmake -S . -B build-audit -G "Visual Studio 17 2022" -A x64 -DAWE64_BUILD_VST3_DEV=ON -DAWE64_VST3SDK="$env:RUNNER_TEMP\vst3sdk" -DBUILD_TESTING=OFF
+          if ($LASTEXITCODE -ne 0) {throw 'Corrective audit host configure'}
+          cmake --build build-audit --config Release --target awe64_adversarial_v11 awe64_wav_repeat_audit awe64_wav_varied_audit awe64_isa_synthetic_engine awe64_editor_resource_audit --parallel 2
+          if ($LASTEXITCODE -ne 0) {throw 'Corrective audit host compile'}
+          foreach ($n in @('awe64_adversarial_v11','awe64_wav_repeat_audit','awe64_wav_varied_audit','awe64_editor_resource_audit')) {
+            $exe=Get-ChildItem build-audit -Recurse -Filter "$n.exe" -File | Select-Object -First 1
+            if (!$exe) {throw "Missing $n"}
+            Copy-Item $exe.FullName wav-probe-stage
+          }
+      - name: Exact built module host contracts and repeated imports
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          New-Item -ItemType Directory -Path host-check | Out-Null
+          Copy-Item -LiteralPath 'wav-probe-stage/125A AWE64 Gold.vst3' -Destination host-check -Recurse
+          $bundle=(Resolve-Path 'host-check/125A AWE64 Gold.vst3').Path
+          $bin=Join-Path $bundle 'Contents/x86_64-win/125A AWE64 Gold.vst3'
+          $engine=Get-ChildItem build-audit -Recurse -Filter Engine.dll -File | Select-Object -First 1
+          if (!$engine) {throw 'Missing test shim'}
+          Copy-Item $engine.FullName (Join-Path $bundle 'Contents/x86_64-win/Engine.dll')
+          python tests/MakeSyntheticDemoExe.py --bundle $bundle
+          if ($LASTEXITCODE -ne 0) {throw 'Synthetic fixture staging'}
+          $env:AWE64_TEST_PERFORMANCE='1'
+          $state=(Resolve-Path wav-probe-stage/native-imported-state.bin).Path
+          foreach ($test in @(@{name='awe64_adversarial_v11'; marker='AUDIT_A31_A32_EXECUTED failures=0'},@{name='awe64_wav_repeat_audit';marker='WAV_REPEAT_EXECUTED failures=0'},@{name='awe64_wav_varied_audit';marker='WAV_REPEAT_EXECUTED failures=0'})) {
+            $n=$test.name
+            $env:AWE64_ISA_AUDIT_DIR=(New-Item -ItemType Directory -Path "host-check/$n").FullName
+            & (Resolve-Path "wav-probe-stage/$n.exe").Path $bin $env:AWE64_ISA_AUDIT_DIR $state 2>&1 | Tee-Object "wav-probe-stage/$n.log"
+            if ($LASTEXITCODE -ne 0 -or !(Select-String -Quiet -SimpleMatch $test.marker "wav-probe-stage/$n.log")) {throw "Counterprobe $n failed"}
+          }
+          $exe=(Resolve-Path wav-probe-stage/awe64_editor_resource_audit.exe).Path
+          & $exe $bin valid
+          if ($LASTEXITCODE -ne 0) {throw 'Positive editor control failed'}
+          $res=Join-Path $bundle 'Contents/Resources/p007_p165.uidesc'
+          $original=[IO.File]::ReadAllBytes($res)
+          Remove-Item -LiteralPath $res
+          & $exe $bin reject
+          if ($LASTEXITCODE -ne 0) {throw 'Missing UIDESC accepted'}
+          [IO.File]::WriteAllText($res,'not valid XML')
+          & $exe $bin reject
+          if ($LASTEXITCODE -ne 0) {throw 'Damaged UIDESC accepted'}
+          [IO.File]::WriteAllBytes($res,$original)
+          & $exe $bin valid
+          if ($LASTEXITCODE -ne 0) {throw 'Restored UIDESC control failed'}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: AWE64-WAV-probe-${{ github.sha }}
           path: wav-probe-stage
           if-no-files-found: error
+          retention-days: 7
+
+  portable-remediation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Portable source and Release regressions
+        run: |
+          set -o pipefail
+          git archive --format=zip --output=remediation-source.zip HEAD
+          cmake -S . -B portable -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build portable --parallel 2
+          ctest --test-dir portable --output-on-failure | tee portable-tests.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: AWE64-remediation-source-and-portable
+          path: |
+            remediation-source.zip
+            portable-tests.log
+          if-no-files-found: warn
           retention-days: 7

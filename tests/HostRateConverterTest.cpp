@@ -34,5 +34,19 @@ int main(){
         }
         CHECK(n==44101&&a==split&&b==splitR);
     }
-    std::puts("44.1 kHz transparent bypass and higher-rate streaming sinc conversion PASS");
+    for(unsigned rate:{44100u,48000u,96000u,192000u}){
+        HostRateConverter a,b;CHECK(a.configure(rate)&&b.configure(rate));
+        unsigned na=0,nb=0;
+        auto next=[](unsigned& i){const float x=float(++i%1000)/1000.f;return StereoFrame{x,-x};};
+        std::vector<float> al(1025),ar(1025),bl(257),br(257);
+        a.render(al.data(),ar.data(),768,[&](){return next(na);});
+        CHECK(b.discard(768,[&](float* l,float* r,std::size_t n){
+            for(std::size_t i=0;i<n;++i){auto s=next(nb);l[i]=s.left;r[i]=s.right;}return n;
+        }));
+        CHECK(na==nb&&a.requiredInputFrames(257)==b.requiredInputFrames(257));
+        a.render(al.data()+768,ar.data()+768,257,[&](){return next(na);});
+        b.render(bl.data(),br.data(),257,[&](){return next(nb);});
+        CHECK(na==nb&&std::equal(bl.begin(),bl.end(),al.begin()+768)&&std::equal(br.begin(),br.end(),ar.begin()+768));
+    }
+    std::puts("44.1 kHz transparent bypass and higher-rate streaming sinc conversion PASS; inactive drain phase exact");
 }

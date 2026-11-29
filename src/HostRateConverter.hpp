@@ -60,6 +60,22 @@ public:
     unsigned latencySamples() const noexcept {
         return bypass()?0u:(delayInputSamples*rate_+inputRate-1)/inputRate;
     }
+    // Fixed scratch storage and the normal resampling path keep history
+    // and phase identical while the host output bus is inactive.
+    template<class Read>
+    bool discard(std::size_t count,Read&& read) noexcept {
+        std::array<float,256> l{},r{};
+        bool full=true;
+        while(count){
+            const auto n=std::min(count,l.size());
+            if(bypass()){if(read(l.data(),r.data(),n)!=n)full=false;}
+            else render(l.data(),r.data(),n,[&]() noexcept {
+                StereoFrame f{};if(read(&f.left,&f.right,1)!=1)full=false;return f;
+            });
+            count-=n;
+        }
+        return full;
+    }
     // Pull returns exactly one stereo source sample, or a zero on underrun.
     // No allocation, locks, or file access in this routine.
     template<class Pull>

@@ -97,5 +97,9 @@ int main(){
     check(sampleRamBytes(out)==maxRam,"exact RAM limit");
     large.push_back(0);large.push_back(0);
     check(convert(wave(1,16,1,44100,large),"RAM over",out,inf)==Error::Ram,"limit plus one frame");
+    check(std::string(errorMessage(Error::Rate)).find("400-50000")!=std::string::npos,"rate diagnostic");
+    check(std::string(errorMessage(Error::Encoding)).find("PCM16/24")!=std::string::npos,"encoding diagnostic");
+    check(std::string(errorMessage(Error::Metadata)).find("loop/root")!=std::string::npos,"metadata diagnostic");
+    check(std::string(errorMessage(Error::Ram)).find("28 MB")!=std::string::npos,"RAM diagnostic");
     std::cout<<"WAV_CONVERSION_PCM_METADATA_RAM_NEGATIVE_TESTS_PASS\n";
 }

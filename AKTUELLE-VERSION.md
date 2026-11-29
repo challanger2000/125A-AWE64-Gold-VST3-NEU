@@ -1,5 +1,9 @@
 # AKTUELLE VERSION – verbindlicher Stand
 
+## V1.1 corrective candidate — NO-GO until retest
+
+Targeted corrections A31-A36, see docs/V11-REMEDIATION-2347049.md. Native and original PCM counterprobes pending. A35 causal hypothesis and owner's repeated rejection remain open. No stable 1.0 changes.
+
 ## 29/30.11.2026 — V1.1 adversarial audit NO-GO / PARTIAL
 
 Exact product 2347049 unchanged; audit confirms prefetch preview failure, inactive-bus callback failure, missing uidesc attach success, SF2 metadata validation gap, and twice-reproduced original-engine right-channel PCM error during cold WAV import. Repeated valid WAV loads, rejected 96k then valid retry and varied sizes/formats all accepted in tested sequences, but owner-reported permanent rejection not reproduced and generic error diagnosis inadequate. Native original DAW and full independent audit open. See docs/ADVERSARIAL-AUDIT-V11-2347049.md. No FINAL, no owner test requested, frozen 1.0.0 untouched.

@@ -30,6 +30,8 @@ class DosBoxVst3Shell final : public Steinberg::Vst::SingleComponentEffect,
     // Constructed on the non-real-time VST3 activation thread.
     std::shared_ptr<rt::LegacyCaptureGate> captureGate_=std::make_shared<rt::LegacyCaptureGate>();
     std::atomic<bool> legacyProcessing_{true};
+    std::atomic<bool> audioOutputActive_{true};
+    std::atomic<const char*> editorLoadError_{"Error: Bank load failed"};
     std::unique_ptr<integration::DosBoxRuntimeHost> runtime_;
     std::atomic<int> guestStatus_{0};
     std::atomic<std::uint32_t> startedSampleRamBytes_{0xffffffffu};

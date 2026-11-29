@@ -130,8 +130,8 @@ std::string DosBoxVst3Shell::soundFontStatus() {
     const auto status=editorBankLoad_.status();
     if(status==guest::AsyncBankLoad::Status::Loading)return "Loading sound bank...";
     if(status==guest::AsyncBankLoad::Status::Failed){
-        if(guestStatus_.load(std::memory_order_acquire)<0)return "Error: Bank reload failed; restart required.";
-        return "Error: Bank load failed; previous bank retained.";
+        if(guestStatus_.load(std::memory_order_acquire)<0)return "Error: Engine stopped; select bank to retry";
+        return editorLoadError_.load(std::memory_order_acquire);
     }
     std::lock_guard<std::mutex> lock(selectionMutex_);
     if(requestedBank_!=startedBank_)
@@ -158,6 +158,7 @@ bool DosBoxVst3Shell::queueIsaAudition(unsigned index) noexcept {
            isaAudition_.request(index);
 }
 bool DosBoxVst3Shell::queueEditorBank(std::string path) {
+    if(editorBankLoad_.status()==guest::AsyncBankLoad::Status::Loading)return false;
     isaAudition_.cancel();
     // The file dialog is on the GUI thread; everything after the selection
     // (disk read, validation, staging, DOS startup and old-runtime retirement)
@@ -179,16 +180,23 @@ bool DosBoxVst3Shell::queueEditorBank(std::string path) {
                     release();
                 },30,false));
         }
+        // A completed worker can still have a running notification timer.
+        bankNotifyTimer_->stop();
         if(!bankNotifyTimer_->start())return false;
     }catch(...){return false;}
     return editorBankLoad_.start([this,path=std::move(path)](const std::atomic<bool>& cancel){
+        editorLoadError_.store("Error: Bank load failed",std::memory_order_release);
         auto ext=std::filesystem::u8path(path).extension().u8string();
         for(auto& c:ext)if(c>=u8'A'&&c<=u8'Z')c=static_cast<char8_t>(c+32);
         if(ext==u8".wav"){
             auto bank=std::make_shared<std::vector<std::uint8_t>>();
             guest::wavimport::Info info{};
-            if(guest::wavimport::read(std::filesystem::u8path(path),*bank,info)!=guest::wavimport::Error::None||
-               cancel.load(std::memory_order_acquire))return false;
+            const auto result=guest::wavimport::read(std::filesystem::u8path(path),*bank,info);
+            if(result!=guest::wavimport::Error::None){
+                editorLoadError_.store(guest::wavimport::errorMessage(result),std::memory_order_release);
+                return false;
+            }
+            if(cancel.load(std::memory_order_acquire))return false;
             return requestSoundFont(path,-1,nullptr,nullptr,&cancel,std::move(bank));
         }
         return requestSoundFont(path,-1,nullptr,nullptr,&cancel);
@@ -234,6 +242,10 @@ void DosBoxVst3Shell::publishCatalogLocked(AWE125::PresetCatalog&& candidate,
 }
 bool DosBoxVst3Shell::requestSoundFont(const std::string& path,int expectedProgram,
                                       const BankDigest* expectedDigest,const RecallControls* recall,const std::atomic<bool>* cancel,EmbeddedBank embedded) {
+    auto loadError=[&](const char* message) noexcept {
+        if(cancel)editorLoadError_.store(message,std::memory_order_release);
+        return false;
+    };
     try {
         if(cancel&&cancel->load(std::memory_order_acquire))return false;
         if(path.size()>32768 || path.find('\0')!=std::string::npos)return false;
@@ -242,21 +254,21 @@ bool DosBoxVst3Shell::requestSoundFont(const std::string& path,int expectedProgr
         if(embedded){
             if(path.empty())return false;
             bytes=*embedded;
-            if(!validateEmbeddedBank(bytes))return false;
+            if(!validateEmbeddedBank(bytes))return loadError("Error: Prepared WAV bank invalid");
             haveBytes=true;
         }else if(path.empty()){
             const auto binary=integration::DosBoxRuntimeHost::pluginBinaryPath();
             haveBytes=guest::readDefaultBankSnapshot(integration::DosBoxRuntimeHost::privateAssetsDir(binary)/"SYNTHGM.SF2",bytes);
         }else{
-            if(!guest::readExternalSf2(std::filesystem::u8path(path),bytes,adapted))return false;
+            if(!guest::readExternalSf2(std::filesystem::u8path(path),bytes,adapted))return loadError("Error: SF2 unreadable or unsupported");
             haveBytes=true;
         }
         BankDigest digest{};
-        if(haveBytes&&!hashBank(bytes,digest))return false;
+        if(haveBytes&&!hashBank(bytes,digest))return loadError("Error: Bank identity check failed");
         if(expectedDigest&&(!haveBytes||digest!=*expectedDigest))return false;
         AWE125::PresetCatalog candidate;
         if(haveBytes){
-            if(!loadCatalog(path,candidate,&bytes))return false;
+            if(!loadCatalog(path,candidate,&bytes))return loadError("Error: Bank has no playable presets");
         }else candidate.SetOriginalCreativeMidiNumbers();
         if(embedded&&(candidate.Entries().size()!=1||!candidate.Find(0,0)))return false;
         if(expectedProgram>=0 && (expectedProgram>127||!candidate.Find(0,static_cast<std::uint8_t>(expectedProgram))))return false;
@@ -286,6 +298,20 @@ bool DosBoxVst3Shell::requestSoundFont(const std::string& path,int expectedProgr
                           (!haveBytes||requestedBankDigest_==digest)&&bool(embeddedBank_)==bool(embedded);
         }
         if(sameSelection&&(!runtime_||!runtime_->finished()))return applyRecall();
+        // Non-RT transition owner pins lifetime while the cold resident
+        // guest initializes. Prefer its normal resident reload over a
+        // concurrent second startup. Cancellation never starts a guest.
+        if(runtime_&&haveBytes&&runtime_->residentStartupPending()){
+            auto* initial=runtime_.get();
+            lifecycle.unlock();
+            const bool ready=initial->waitForGuestMidiReady(cancel);
+            lifecycle.lock();
+            if(cancel&&cancel->load(std::memory_order_acquire))return false;
+            if(!ready&&!initial->finished()){
+                initial->failResidentBank();
+                guestStatus_.store(-2,std::memory_order_release);
+            }
+        }
         if(runtime_&&haveBytes&&runtime_->residentReloadAvailable()){
             using State=integration::DosBoxRuntimeHost::ResidentState;
             auto* engine=runtime_.get(); // transitionMutex_ pins lifetime
@@ -295,8 +321,9 @@ bool DosBoxVst3Shell::requestSoundFont(const std::string& path,int expectedProgr
             lifecycle.unlock();
             const auto slot=engine->stageResidentBank(bytes);
             lifecycle.lock();
-            if(!slot||(cancel&&cancel->load(std::memory_order_acquire)))return false;
-            if(!engine->beginResidentBank(slot))return false;
+            if(cancel&&cancel->load(std::memory_order_acquire))return false;
+            if(!slot)return loadError("Error: Bank staging write failed; retry");
+            if(!engine->beginResidentBank(slot))return loadError("Error: Bank transfer not ready; retry");
             guestStatus_.store(1,std::memory_order_release);
             lifecycle.unlock();
             const auto result=engine->waitResidentBank(large,cancel);
@@ -305,7 +332,8 @@ bool DosBoxVst3Shell::requestSoundFont(const std::string& path,int expectedProgr
             // catalog. Commit a final ACK or stop/quarantine an unresolved
             // transfer; the superseding lifecycle runs after worker join.
             if(result==State::Failed){
-                guestStatus_.store(-2,std::memory_order_release);return false;
+                guestStatus_.store(-2,std::memory_order_release);
+                return loadError("Error: Bank transfer failed; select bank to retry");
             }
             try{
                 if(result==State::Loaded){
@@ -320,13 +348,15 @@ bool DosBoxVst3Shell::requestSoundFont(const std::string& path,int expectedProgr
                 // Non-RT private resident test path: distinguish a real
                 // resident commit from successful full-runtime replacement.
                 if(result==State::Loaded)std::puts("AWE64_RESIDENT_BANK_COMMIT");
-                return result==State::Loaded;
+                if(result==State::Loaded)return true;
+                return loadError("Error: Creative rejected bank; previous retained");
             }catch(...){
                 engine->failResidentBank();guestStatus_.store(-2,std::memory_order_release);return false;
             }
         }
         if(runtime_) {
-            if(!startRuntimeLocked(lifecycle,path,&bytes,&candidate,&retired,cancel,&acceptedPath,haveBytes?&digest:nullptr,embedded))return false;
+            if(!startRuntimeLocked(lifecycle,path,&bytes,&candidate,&retired,cancel,&acceptedPath,haveBytes?&digest:nullptr,embedded))
+                return loadError("Error: Bank engine startup failed; retry");
         } else publishCatalogLocked(std::move(candidate),&acceptedPath,haveBytes?&digest:nullptr,nullptr,cancel!=nullptr,embedded);
         requestedBankBytes_.swap(bytes);
         const bool applied=applyRecall();
@@ -451,7 +481,10 @@ tresult PLUGIN_API DosBoxVst3Shell::getBusInfo(MediaType type,BusDirection dir,i
 }
 tresult PLUGIN_API DosBoxVst3Shell::activateBus(MediaType type,BusDirection dir,int32 index,TBool state) {
     if(index<0||index>=getBusCount(type,dir))return kInvalidArgument;
-    return SingleComponentEffect::activateBus(type,dir,index,state);
+    const auto result=SingleComponentEffect::activateBus(type,dir,index,state);
+    if(result==kResultOk&&type==kAudio&&dir==kOutput&&index==0)
+        audioOutputActive_.store(state!=0,std::memory_order_release);
+    return result;
 }
 tresult PLUGIN_API DosBoxVst3Shell::getBusArrangement(BusDirection dir,int32 index,SpeakerArrangement& arr) {
     if(index<0||index>=getBusCount(kAudio,dir))return kInvalidArgument;
@@ -523,7 +556,9 @@ tresult PLUGIN_API DosBoxVst3Shell::setupProcessing(ProcessSetup& setup) {
 tresult PLUGIN_API DosBoxVst3Shell::process(ProcessData& data) {
     // No DOSBox/Creative emulator on the DAW realtime callback.
     // Only bounded SPSC MIDI enqueue and actual original mixer PCM dequeue.
+    const bool outputActive=audioOutputActive_.load(std::memory_order_acquire);
     auto silence=[&]() noexcept {
+        if(!outputActive)return;
         if(data.symbolicSampleSize!=kSample32||!data.outputs||data.numOutputs<1||!data.outputs[0].channelBuffers32)return;
         auto& out=data.outputs[0];
         for(int32 ch=0;ch<std::min<int32>(out.numChannels,2);++ch)
@@ -590,7 +625,7 @@ tresult PLUGIN_API DosBoxVst3Shell::process(ProcessData& data) {
         guestStatus_.store(2,std::memory_order_release);
         if(data.numSamples>0)engine.startLegacyMidi();
     }
-    if(data.numSamples>0&&(!data.outputs||data.numOutputs!=1||data.outputs[0].numChannels!=2||
+    if(outputActive&&data.numSamples>0&&(!data.outputs||data.numOutputs!=1||data.outputs[0].numChannels!=2||
        !data.outputs[0].channelBuffers32||!data.outputs[0].channelBuffers32[0]||!data.outputs[0].channelBuffers32[1])){
         silence();return kResultFalse;
     }
@@ -739,7 +774,8 @@ tresult PLUGIN_API DosBoxVst3Shell::process(ProcessData& data) {
     // bank/program setup but before real host notes. Host MIDI always wins.
     if(accepted&&!engine.midiRecoveryPending()){
         if(!isaAudition_.process(static_cast<unsigned>(data.numSamples),
-            ready&&data.processMode==kRealtime&&editorBankLoad_.status()!=guest::AsyncBankLoad::Status::Loading,
+            ready&&outputActive&&(data.processMode==kRealtime||data.processMode==kPrefetch)&&
+            editorBankLoad_.status()!=guest::AsyncBankLoad::Status::Loading,
             hostPriority||present[0],
             [&](std::uint8_t status,std::uint8_t pitch,std::uint8_t velocity) noexcept {
                 return engine.sendMidi({absoluteSamplePosition_,status,pitch,velocity,3});
@@ -756,7 +792,20 @@ tresult PLUGIN_API DosBoxVst3Shell::process(ProcessData& data) {
         if(programChange&&sent)lastProgram_=e.data1;
         return sent;
     }))accepted=false;
-    if(data.outputs&&data.numOutputs>0&&data.outputs[0].channelBuffers32&&
+    if(!outputActive&&hostBlock){
+        // Consume time and preserve SRC history without writing to the
+        // inactive bus, even when the host supplies nonnull buffers.
+        const auto need=rateConverter_.requiredInputFrames(hostBlock);
+        if(offline&&(!ready||!engine.waitForAudio(need,true))){engine.requestMidiRecovery();return kResultFalse;}
+        if(ready){
+            engine.measureQueueBeforeBlock();
+            const bool full=rateConverter_.discard(hostBlock,[&](float* l,float* r,std::size_t n) noexcept {
+                return engine.readAudio(l,r,n);
+            });
+            engine.measureQueueAfterBlock();
+            if(offline&&!full){engine.requestMidiRecovery();return kResultFalse;}
+        }
+    }else if(outputActive&&data.outputs&&data.numOutputs>0&&data.outputs[0].channelBuffers32&&
        data.outputs[0].numChannels>=2&&data.numSamples>0){
         auto* left=data.outputs[0].channelBuffers32[0];
         auto* right=data.outputs[0].channelBuffers32[1];
@@ -796,8 +845,9 @@ tresult PLUGIN_API DosBoxVst3Shell::process(ProcessData& data) {
 tresult DosBoxVst3Shell::processTimed(ProcessData& data,integration::DosBoxRuntimeHost& engine) {
     // The lifecycle mutex is already owned by process(). Neither this
     // function nor HostDemandSession calls DOSBox or waits on the RT path.
+    const bool outputActive=audioOutputActive_.load(std::memory_order_acquire);
     auto silence=[&]() noexcept {
-        if(!data.outputs||data.numOutputs<1||!data.outputs[0].channelBuffers32)return;
+        if(!outputActive||!data.outputs||data.numOutputs<1||!data.outputs[0].channelBuffers32)return;
         auto& out=data.outputs[0];
         for(int32 ch=0;ch<out.numChannels;++ch)
             if(out.channelBuffers32[ch]&&data.numSamples>0)
@@ -823,7 +873,7 @@ tresult DosBoxVst3Shell::processTimed(ProcessData& data,integration::DosBoxRunti
         return kResultOk;
     }
     guestStatus_.store(2,std::memory_order_release);
-    if(data.numSamples>0&&(!data.outputs||data.numOutputs!=1||data.outputs[0].numChannels!=2||
+    if(outputActive&&data.numSamples>0&&(!data.outputs||data.numOutputs!=1||data.outputs[0].numChannels!=2||
        !data.outputs[0].channelBuffers32||!data.outputs[0].channelBuffers32[0]||!data.outputs[0].channelBuffers32[1]))
         return fault();
     if(!hostDemand_.begin(static_cast<unsigned>(data.numSamples)))return fault();
@@ -893,6 +943,14 @@ tresult DosBoxVst3Shell::processTimed(ProcessData& data,integration::DosBoxRunti
     // In realtime, fail closed rather than advancing an audio clock on
     // artificial samples. In offline mode a bounded non-RT wait is allowed.
     if(!engine.waitForAudio(need,data.processMode==kOffline))return fault();
+    if(!outputActive){
+        engine.measureQueueBeforeBlock();
+        const bool full=rateConverter_.discard(frames,[&](float* l,float* r,std::size_t n) noexcept {
+            return engine.readAudio(l,r,n);
+        });
+        engine.measureQueueAfterBlock();
+        return full&&!engine.finished()?kResultOk:fault();
+    }
     auto& out=data.outputs[0];auto* l=out.channelBuffers32[0];auto* r=out.channelBuffers32[1];
     engine.measureQueueBeforeBlock();
     bool full=true;
@@ -1087,7 +1145,28 @@ VSTGUI::CView* DosBoxVst3Shell::createCustomView(
 }
 IPlugView* PLUGIN_API DosBoxVst3Shell::createView(FIDString name) {
     if(name&&std::strcmp(name,ViewType::kEditor)==0){
-        if(!AWE125::embeddedArtworkAvailable())return nullptr;
+        // Validate the immutable approved external UIDESC, not only
+        // the embedded artwork. Normal LF and CRLF copies are equivalent.
+        try{
+            const auto path=integration::DosBoxRuntimeHost::pluginBinaryPath().parent_path().parent_path()/"Resources"/"p007_p165.uidesc";
+            std::ifstream in(path,std::ios::binary);
+            if(!in)return nullptr;
+            std::vector<std::uint8_t> bytes;bytes.reserve(633);
+            char c=0;
+            while(in.get(c)){
+                if(bytes.size()>=633)return nullptr;
+                bytes.push_back(static_cast<std::uint8_t>(c));
+            }
+            if(in.bad())return nullptr;
+            std::vector<std::uint8_t> canonical;canonical.reserve(bytes.size());
+            for(std::size_t i=0;i<bytes.size();++i){
+                if(bytes[i]==13&&i+1<bytes.size()&&bytes[i+1]==10)continue;
+                canonical.push_back(bytes[i]);
+            }
+            constexpr std::array<std::uint8_t,32> expected{0xc5,0xe2,0x6f,0x70,0xaf,0x32,0xfd,0x09,0x8e,0x23,0x52,0xbf,0xf4,0xd7,0x05,0x5c,0x22,0xd8,0x96,0x58,0x33,0x3e,0x49,0x56,0x94,0x92,0xd1,0x7f,0x8f,0xce,0xfe,0x69};
+            BankDigest actual{};
+            if(!hashBank(canonical,actual)||actual!=expected||!AWE125::embeddedArtworkAvailable())return nullptr;
+        }catch(...){return nullptr;}
         auto* editor=new VSTGUI::VST3Editor(this,"view","p007_p165.uidesc");
         editor->setDelegate(this);
         return editor;

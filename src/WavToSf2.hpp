@@ -19,6 +19,22 @@ inline constexpr std::size_t maxInput=64ull*1024*1024;
 inline constexpr std::size_t maxRam=28ull*1024*1024;
 inline constexpr std::uint32_t guards=46;
 enum class Error { None, File, Format, Channels, Rate, Encoding, Length, Metadata, NonFinite, Ram, Internal };
+inline constexpr const char* errorMessage(Error e) noexcept {
+    switch(e){
+        case Error::None:return "";
+        case Error::File:return "Error: WAV unreadable or too large";
+        case Error::Format:return "Error: Invalid WAV/RIFF structure";
+        case Error::Channels:return "Error: WAV requires mono/stereo";
+        case Error::Rate:return "Error: WAV rate 400-50000 Hz required";
+        case Error::Encoding:return "Error: WAV needs PCM16/24 or float32";
+        case Error::Length:return "Error: WAV length or alignment invalid";
+        case Error::Metadata:return "Error: WAV loop/root metadata unsupported";
+        case Error::NonFinite:return "Error: WAV contains NaN or infinity";
+        case Error::Ram:return "Error: WAV exceeds 28 MB sample RAM";
+        case Error::Internal:return "Error: WAV to SF2 preparation failed";
+    }
+    return "Error: WAV import failed";
+}
 struct Info {
     std::uint32_t frames{},rate{},loopStart{},loopEnd{};
     std::uint16_t channels{},bits{};

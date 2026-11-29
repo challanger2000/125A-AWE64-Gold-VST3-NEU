@@ -164,7 +164,14 @@ inline bool validateSf2Structure(const std::vector<std::uint8_t>& bytes) noexcep
         const auto start=le32(s+20),end=le32(s+24),rate=le32(s+36);
         const auto type=le16(s+44); const auto kind=type&0x7fffu;
         if(kind!=1&&kind!=2&&kind!=4&&kind!=8)return false;
-        if(start>=end||rate==0)return false;
+        // Reject unrepresentable sample rates and invalid MIDI roots.
+        // SF2 2.01 recommends 400..50000 Hz; higher rates are not
+        // intrinsically illegal. Keep a conservative compatibility
+        // ceiling at 192 kHz rather than changing valid legacy banks.
+        const unsigned pitch=s[40];
+        const int correction=s[41]<128?int(s[41]):int(s[41])-256;
+        if(start>=end||rate<400||rate>192000||(pitch>127&&pitch!=255)||
+           correction< -99||correction>99)return false;
         if(!(type&0x8000u)) {
             if(!smpl.p||end>smpl.size/2)return false;
             const auto loopStart=le32(s+28),loopEnd=le32(s+32);
