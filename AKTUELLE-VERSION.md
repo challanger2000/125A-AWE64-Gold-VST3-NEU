@@ -1,5 +1,9 @@
 # AKTUELLE VERSION – verbindlicher Stand
 
+## 29/30.11.2026 — V1.1 adversarial audit NO-GO / PARTIAL
+
+Exact product 2347049 unchanged; audit confirms prefetch preview failure, inactive-bus callback failure, missing uidesc attach success, SF2 metadata validation gap, and twice-reproduced original-engine right-channel PCM error during cold WAV import. Repeated valid WAV loads, rejected 96k then valid retry and varied sizes/formats all accepted in tested sequences, but owner-reported permanent rejection not reproduced and generic error diagnosis inadequate. Native original DAW and full independent audit open. See docs/ADVERSARIAL-AUDIT-V11-2347049.md. No FINAL, no owner test requested, frozen 1.0.0 untouched.
+
 ## 29.11.2026 — V1.1 PCB DIM / ISA targeted native and original-guest qualification PASS; private candidate
 
 Exact product 23470492fb597cdbdfbd68439039d75d3f352067, module SHA256 6ab928fb797e9c301fbc208a5888311bd7cfb4d91dc61183659f30e22aa20f49, original Engine unchanged 11353683854937df4690355b88fb85cfbac3395d1fc14a3021097909121a4ad4. Windows build 46313472728 and native WAV state/GUI regression PASS. Targeted native run 46316180182 PASS (real editor pixels, actual ABI note order and synthetic PCM). Restored Wine 10.0 exact original Creative runtime test PASS, all four contact pitches, stereo and settled release, zero audio/MIDI drops and underruns. Exact SDK validator 47/47 PASS under Wine. Generic tester v0.3.3 native 41/0/0 belongs to prior WAV baseline 8e8b2a8, not new binary. See docs/ISA-PCB-NATIVE-AUDIT.md for measured scope and remaining NOT VERIFIED items. Private candidate for owner Studio Pro acceptance, not FINAL. Frozen 1.0.0 untouched.
