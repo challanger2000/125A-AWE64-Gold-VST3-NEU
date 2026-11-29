@@ -37,8 +37,8 @@ constexpr Steinberg::Vst::ParamID kProgram=1000,kBankParam=1002;
 // except live transparent VSTGUI text inside the LCD.
 class FunctionalLayoutBackground final : public CView {
 public:
-    explicit FunctionalLayoutBackground(const CRect& r)
-        : CView(r), photo_(loadEmbeddedArtwork(faceplateArtwork)) {
+    explicit FunctionalLayoutBackground(const CRect& r,const std::atomic<float>& dim)
+        : CView(r), dim_(dim),photo_(loadEmbeddedArtwork(faceplateArtwork)) {
         setMouseEnabled(false);
     }
     ~FunctionalLayoutBackground() noexcept override {
@@ -47,6 +47,16 @@ public:
     void draw(CDrawContext* c) override {
         if(photo_ && photo_->isLoaded()) {
             photo_->draw(c,getViewSize());
+            // Only the PCB photograph is dimmed. Preserve the LCD and the
+            // exposed ISA contacts; live controls are drawn in upper layers.
+            const auto alpha=static_cast<uint8_t>(std::lround(153.f*
+                std::clamp(dim_.load(std::memory_order_relaxed),0.f,1.f)));
+            if(alpha){
+                c->setFillColor(CColor(0,0,0,alpha));
+                for(const auto& mask:{CRect{0,0,1000,60},CRect{0,60,328,230},
+                    CRect{795,60,1000,230},CRect{0,230,1000,666}})
+                    c->drawRect(mask,kDrawFilled);
+            }
         } else {
             // No silent P164/P160 substitute: a missing approved asset is
             // a packaging failure (also rejected in CMake/CI).
@@ -66,7 +76,36 @@ public:
         setDirty(false);
     }
 private:
+    const std::atomic<float>& dim_;
     CBitmap* photo_{nullptr};
+};
+
+// Existing gold contacts are the actual hit surface, not a second keyboard.
+class IsaContact final : public CView {
+public:
+    IsaContact(const CRect& r,unsigned index,const char* caption,
+               std::function<bool(unsigned)> request)
+        :CView(r),index_(index),caption_(caption),request_(std::move(request)){
+        setTransparency(true);
+        setMouseEnabled(true);
+    }
+    void draw(CDrawContext* c) override {
+        auto label=getViewSize();label.bottom=label.top+18.;
+        c->setFillColor(CColor(12,15,19,220));c->drawRect(label,kDrawFilled);
+        c->setFont(kNormalFontSmall);
+        c->setFontColor(CColor(241,201,127,255));
+        c->drawString(caption_,label,kCenterText);
+        setDirty(false);
+    }
+    CMouseEventResult onMouseDown(CPoint&,const CButtonState& buttons) override {
+        if(!(buttons&kLButton))return kMouseEventNotHandled;
+        if(request_)(void)request_(index_);
+        return kMouseDownEventHandledButDontNeedMovedOrUpEvents;
+    }
+private:
+    unsigned index_;
+    const char* caption_;
+    std::function<bool(unsigned)> request_;
 };
 
 // Only on the SYNTH page; the BROWSER receives one undivided canvas.
@@ -447,7 +486,10 @@ PresetBrowserView::PresetBrowserView(const CRect& rect,
     std::function<bool(const std::string&)> sf2LoadRequest,
     std::function<std::string()> sf2CurrentPath,
     std::function<uint64_t()> sf2CatalogRevision,
-    std::function<bool(uint16_t)> browserBankReselect)
+    std::function<bool(uint16_t)> browserBankReselect,
+    std::atomic<float>& boardDim,
+    std::function<bool(unsigned)> auditionRequest,
+    std::function<void()> auditionCancel)
     : CViewContainer(rect),controller_(controller),sf_(sf),fm_(legacyFm),
       sf2StatusProvider_(std::move(sf2StatusProvider)),
       hardwareInfoProvider_(std::move(hardwareInfoProvider)),
@@ -455,10 +497,11 @@ PresetBrowserView::PresetBrowserView(const CRect& rect,
       sf2LoadRequest_(std::move(sf2LoadRequest)),
       sf2CurrentPath_(std::move(sf2CurrentPath)),
       sf2CatalogRevision_(std::move(sf2CatalogRevision)),
-      browserBankReselect_(std::move(browserBankReselect)) {
+      browserBankReselect_(std::move(browserBankReselect)),
+      boardDim_(boardDim),auditionCancel_(std::move(auditionCancel)) {
     setBackgroundColor(kBack);
-    auto* photo=new FunctionalLayoutBackground({0,0,1000,708});
-    addView(photo);
+    faceplate_=new FunctionalLayoutBackground({0,0,1000,708},boardDim_);
+    addView(faceplate_);
     // P165: do not instantiate bitmap LCD/logo views: the original faceplate
     // already contains them. Only native transparent status labels follow.
     // Native dynamic status, bank/program and filename remain on top.
@@ -623,9 +666,35 @@ PresetBrowserView::PresetBrowserView(const CRect& rect,
     hint_=MakeLabel({370,166,728,184},
         "SoundFont audio status not yet confirmed.",true);
     hint_->setTextTruncateMode(CTextLabel::kTruncateTail);
+    // Global controls, outside both SYNTH/BROWSER pages and their hit areas.
+    // The four zones follow the two real groups of gold contact fingers.
+    addView(new IsaContact({175,648,320,704},0,"C1",auditionRequest));
+    addView(new IsaContact({320,648,471,704},1,"C2",auditionRequest));
+    addView(new IsaContact({570,648,695,704},2,"C3",auditionRequest));
+    addView(new IsaContact({695,648,820,704},3,"C4",auditionRequest));
+    dimControl_=new HardwareKnob({861,650,919,708},this,kBoardDim);
+    dimControl_->setDefaultValue(0.f);
+    addView(dimControl_);
+    auto* dimLabel=MakeLabel({921,669,993,692},"PCB DIM",true);
+    dimLabel->setFontColor(CColor(222,181,104,255));
+    dimLabel->setHoriAlign(kCenterText);
+    SyncDimmer();
     SetPage(0);
     setWantsIdle(true);
     Sync(true);
+}
+PresetBrowserView::~PresetBrowserView() noexcept {
+    if(auditionCancel_)auditionCancel_();
+}
+void PresetBrowserView::SyncDimmer() {
+    const auto dim=std::clamp(boardDim_.load(std::memory_order_relaxed),0.f,1.f);
+    if(lastBoardDim_!=dim){
+        lastBoardDim_=dim;
+        if(faceplate_)faceplate_->invalid();
+    }
+    if(dimControl_&&!dimControl_->isEditing()&&dimControl_->getValue()!=dim){
+        dimControl_->setValue(dim);dimControl_->invalid();
+    }
 }
 VSTGUI::CRect PresetBrowserView::PageRect(const VSTGUI::CRect& r) const {
     if (!buildingPanel_) return r;
@@ -954,6 +1023,11 @@ void PresetBrowserView::ChooseRom() {
 void PresetBrowserView::valueChanged(CControl* control) {
     if(!control||syncing_)return;
     const int tag=control->getTag();
+    if(tag==kBoardDim){
+        boardDim_.store(std::clamp(control->getValue(),0.f,1.f),std::memory_order_relaxed);
+        SyncDimmer();
+        return;
+    }
     if(tag==kReverbType || tag==kChorusType) {
         ChangeParameter(static_cast<Steinberg::Vst::ParamID>(tag),
             double(std::clamp(int(std::lround(control->getValue())),0,7))/7.);
@@ -1015,7 +1089,7 @@ void PresetBrowserView::valueChanged(CControl* control) {
         RebuildRows();
     }
 }
-void PresetBrowserView::onIdle() {Sync();}
+void PresetBrowserView::onIdle() {SyncDimmer();Sync();}
 int32_t PresetBrowserView::dbGetNumRows(CDataBrowser*) {
     return static_cast<int32_t>(rows_.size());
 }

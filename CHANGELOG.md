@@ -1,3 +1,8 @@
+## 1.1 development — PCB dimmer and ISA audition (candidate, not verified)
+
+- Preserve the approved PCB artwork and add UI-only brightness control; C1/C2/C3/C4 audition through the original guest, with host MIDI priority and bounded release.
+- Native baseline WAV QA 41/0/0 and validator 47/47 documented; these do not certify new binary. No stable 1.0 changes.
+
 # Änderungsverlauf
 
 ## 29.11.2026 — WAV completion candidate (NOT VERIFIED)

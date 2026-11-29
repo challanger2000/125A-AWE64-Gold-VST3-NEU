@@ -150,7 +150,15 @@ bool DosBoxVst3Shell::loadCatalog(const std::string& selected,AWE125::PresetCata
     else if(selected.empty())candidate.SetOriginalCreativeMidiNumbers(); // no real names claimed for synthetic fixture
     return !candidate.Entries().empty();
 }
+bool DosBoxVst3Shell::queueIsaAudition(unsigned index) noexcept {
+    return guestStatus_.load(std::memory_order_acquire)==2&&
+           !demandActive_.load(std::memory_order_acquire)&&
+           legacyProcessing_.load(std::memory_order_acquire)&&
+           editorBankLoad_.status()!=guest::AsyncBankLoad::Status::Loading&&
+           isaAudition_.request(index);
+}
 bool DosBoxVst3Shell::queueEditorBank(std::string path) {
+    isaAudition_.cancel();
     // The file dialog is on the GUI thread; everything after the selection
     // (disk read, validation, staging, DOS startup and old-runtime retirement)
     // is done by the component-owned non-realtime worker.
@@ -199,6 +207,8 @@ void DosBoxVst3Shell::publishCatalogLocked(AWE125::PresetCatalog&& candidate,
     // Caller holds lifecycle lock. Controller writes and UI snapshot publish
     // share the selection lock; audio reads only under lifecycle lock.
     std::lock_guard<std::mutex> lock(selectionMutex_);
+    isaAudition_.resetGuest();
+    isaRecoveryEpoch_=runtime_?runtime_->midiRecoveryEpoch():0;
     startedCatalog_=std::move(candidate);
     // Only the asynchronous editor request is a manual bank selection.
     // A recall applies its saved program separately; activation preserves it.
@@ -345,6 +355,7 @@ std::uint64_t DosBoxVst3Shell::refreshBrowserCatalog() {
     return revision;
 }
 void DosBoxVst3Shell::stopRuntimeLocked() noexcept {
+    isaAudition_.resetGuest();isaRecoveryEpoch_=0;
     if(runtime_) {
         runtime_->stop();
         runtime_.reset();
@@ -472,6 +483,7 @@ tresult PLUGIN_API DosBoxVst3Shell::canProcessSampleSize(int32 size) {
     return size==kSample32?kResultTrue:kResultFalse;
 }
 tresult PLUGIN_API DosBoxVst3Shell::setProcessing(TBool state) {
+    if(!state)isaAudition_.cancel();
     // VST3 permits this on the processing thread. Never restart a guest,
     // wait, or allocate here. A processing suspension is a virtual pause:
     // the host does not publish a new demand horizon, so the guest reaches
@@ -504,6 +516,7 @@ tresult PLUGIN_API DosBoxVst3Shell::setupProcessing(ProcessSetup& setup) {
     demandRequested_=requested&&std::strcmp(requested,"1")==0;
     if(demandRequested_&&(setup.maxSamplesPerBlock<=0||!hostDemand_.configure(
             static_cast<unsigned>(std::lround(setup.sampleRate)),static_cast<unsigned>(setup.maxSamplesPerBlock))))return kResultFalse;
+    isaAudition_.configure(static_cast<unsigned>(std::lround(setup.sampleRate)));
     latencySamples_.store(rateConverter_.latencySamples()+(demandRequested_?hostDemand_.latencySamples():0u),std::memory_order_release);
     return SingleComponentEffect::setupProcessing(setup);
 }
@@ -529,12 +542,18 @@ tresult PLUGIN_API DosBoxVst3Shell::process(ProcessData& data) {
     }
     auto& engine=*runtime_;
     if(engine.residentBankChanging()){
+        isaAudition_.cancel();
         silence();
         return data.processMode==kOffline||
             (data.inputEvents&&data.inputEvents->getEventCount()>0)||
             (data.inputParameterChanges&&data.inputParameterChanges->getParameterCount()>0)?kResultFalse:kResultOk;
     }
     if(engine.clocked())return processTimed(data,engine);
+    const auto recoveryEpoch=engine.midiRecoveryEpoch();
+    if(recoveryEpoch!=isaRecoveryEpoch_||engine.midiRecoveryPending()){
+        isaAudition_.resetGuest();
+        isaRecoveryEpoch_=recoveryEpoch;
+    }
     if(engine.finished()) {
         guestStatus_.store(engine.startupTimedOut()?-3:-2,std::memory_order_release);
         silence();
@@ -579,7 +598,7 @@ tresult PLUGIN_API DosBoxVst3Shell::process(ProcessData& data) {
     // publishing any guest message. A malformed block cannot partly change
     // controller state or enqueue its valid prefix. Fixed storage only.
     auto rejectBlock=[&]() noexcept -> tresult {
-        legacyMidi_.reset();engine.requestMidiRecovery();silence();return kResultFalse;
+        legacyMidi_.reset();isaAudition_.resetGuest();engine.requestMidiRecovery();silence();return kResultFalse;
     };
     legacyMaster_.begin(data.numSamples,master_.load(std::memory_order_acquire));
     legacyMidi_.reset();
@@ -595,6 +614,7 @@ tresult PLUGIN_API DosBoxVst3Shell::process(ProcessData& data) {
         return -1;
     };
     unsigned total=0;
+    bool hostPriority=false;
     if(data.inputParameterChanges){
         const auto count=data.inputParameterChanges->getParameterCount();
         if(count<0||count>4096)return rejectBlock();
@@ -624,6 +644,7 @@ tresult PLUGIN_API DosBoxVst3Shell::process(ProcessData& data) {
                     rt::MidiEvent midi{};
                     if(!rt::makeMappedController(id,v,absoluteSamplePosition_+static_cast<std::uint64_t>(offset),midi)||
                        !legacyMidi_.add(midi,rt::MidiPhase::Controller))return rejectBlock();
+                    if((midi.status&15u)==0)hostPriority=true;
                 }else{
                     const int index=slot(id);
                     if(index>=0){
@@ -662,6 +683,7 @@ tresult PLUGIN_API DosBoxVst3Shell::process(ProcessData& data) {
                offset<0||(data.numSamples?offset>=data.numSamples:offset!=0)){
                 return rejectBlock();
             }
+            if(channel==0)hostPriority=true;
             note=static_cast<std::uint8_t>(pitch);
             const auto when=absoluteSamplePosition_+
                 static_cast<std::uint64_t>(std::clamp(offset,0,data.numSamples));
@@ -713,12 +735,24 @@ tresult PLUGIN_API DosBoxVst3Shell::process(ProcessData& data) {
         if(engine.sendMidi(rt::makeCreativeEffectType(absoluteSamplePosition_,true,chorus)))lastChorusType_=chorus;
         else accepted=false;
     }
+    // Audition is injected by the existing MIDI producer, after the current
+    // bank/program setup but before real host notes. Host MIDI always wins.
+    if(accepted&&!engine.midiRecoveryPending()){
+        if(!isaAudition_.process(static_cast<unsigned>(data.numSamples),
+            ready&&data.processMode==kRealtime&&editorBankLoad_.status()!=guest::AsyncBankLoad::Status::Loading,
+            hostPriority||present[0],
+            [&](std::uint8_t status,std::uint8_t pitch,std::uint8_t velocity) noexcept {
+                return engine.sendMidi({absoluteSamplePosition_,status,pitch,velocity,3});
+            }))accepted=false;
+    }else isaAudition_.resetGuest();
     if(!legacyMidi_.submitLegacy([&](const rt::MidiEvent& e) noexcept {
         const bool programChange=e.command==rt::GuestCommand::Midi&&e.status==0xc0u;
         // Never skip a setup during recovery; lastProgram_ tracks actual
         // accepted FIFO messages, not the last automation point in the block.
         if(programChange&&initialProgramSent_&&lastProgram_==e.data1&&!engine.midiRecoveryPending())return true;
         const bool sent=engine.sendMidi(e);
+        if(sent&&e.command==rt::GuestCommand::Midi)
+            isaAudition_.observeHost(e.status,e.data1,e.data2);
         if(programChange&&sent)lastProgram_=e.data1;
         return sent;
     }))accepted=false;
@@ -756,7 +790,7 @@ tresult PLUGIN_API DosBoxVst3Shell::process(ProcessData& data) {
     if(data.numSamples>0)
         absoluteSamplePosition_+=static_cast<std::uint64_t>(data.numSamples);
     if(engine.finished()){guestStatus_.store(engine.startupTimedOut()?-3:-2,std::memory_order_release);silence();return kResultFalse;}
-    if(!accepted){engine.requestMidiRecovery();return kResultFalse;}
+    if(!accepted){isaAudition_.resetGuest();engine.requestMidiRecovery();return kResultFalse;}
     return kResultOk;
 }
 tresult DosBoxVst3Shell::processTimed(ProcessData& data,integration::DosBoxRuntimeHost& engine) {
@@ -897,10 +931,11 @@ tresult PLUGIN_API DosBoxVst3Shell::setParamNormalized(ParamID id,ParamValue val
     }
     const auto result=SingleComponentEffect::setParamNormalized(id,value);
     if(result!=kResultOk)return result;
-    if(id==kProgram)
-        program_.store(static_cast<std::uint8_t>(std::lround(127.*value)),
-                       std::memory_order_release);
-    else if(id==kBank)
+    if(id==kProgram){
+        const auto next=static_cast<std::uint8_t>(std::lround(127.*value));
+        if(next!=program_.load(std::memory_order_acquire))isaAudition_.cancel();
+        program_.store(next,std::memory_order_release);
+    }else if(id==kBank)
         bank_.store(static_cast<std::uint8_t>(std::lround(127.*value)),
                     std::memory_order_release);
     else if(id==kMaster)
@@ -1046,7 +1081,9 @@ VSTGUI::CView* DosBoxVst3Shell::createCustomView(
             return AWE125::DisplayStatus::bankName(requestedBankDigestValid_,requestedBank_);
         },
         [this](){return refreshBrowserCatalog();},
-        [](std::uint16_t bank){return bank==0;});
+        [](std::uint16_t bank){return bank==0;},boardDim_,
+        [this](unsigned index){return queueIsaAudition(index);},
+        [this](){isaAudition_.cancel();});
 }
 IPlugView* PLUGIN_API DosBoxVst3Shell::createView(FIDString name) {
     if(name&&std::strcmp(name,ViewType::kEditor)==0){

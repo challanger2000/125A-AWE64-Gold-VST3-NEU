@@ -6,6 +6,8 @@ include(CTest)
 
 # Transport tests are portable and do not pretend that DOSBox-X is connected.
 if(BUILD_TESTING)
+  add_executable(IsaAuditionTest tests/IsaAuditionTest.cpp)
+  add_test(NAME IsaAuditionTest COMMAND IsaAuditionTest)
   add_executable(WavToSf2Test tests/WavToSf2Test.cpp)
   target_include_directories(WavToSf2Test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}/gui")
   add_test(NAME WavToSf2Test COMMAND WavToSf2Test)
@@ -147,7 +149,7 @@ if(AWE64_BUILD_VST3_DEV)
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     OUTPUT_VARIABLE AWE64_APPROVED_GUI_BLOB
     OUTPUT_STRIP_TRAILING_WHITESPACE)
-  if(NOT AWE64_APPROVED_GUI_BLOB STREQUAL "41d7a548e50d28dc897c503d4b5bb3eac0c27d92")
+  if(NOT AWE64_APPROVED_GUI_BLOB STREQUAL "f28e371ba3c8275ed0bcbe7eb7d165dbac967c2f")
     message(FATAL_ERROR "Approved P165 display-corrected GUI changed unexpectedly; verify before continuing.")
   endif()
   file(READ "${CMAKE_CURRENT_SOURCE_DIR}/gui/PresetBrowserView.cpp" AWE64_GUI_SRC)

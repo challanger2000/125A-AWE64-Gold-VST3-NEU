@@ -9,6 +9,7 @@
 #include "vstgui/lib/controls/ccontrol.h"
 #include "public.sdk/source/vst/vsteditcontroller.h"
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -31,7 +32,10 @@ public:
                       std::function<bool(const std::string&)> sf2LoadRequest,
                       std::function<std::string()> sf2CurrentPath,
                       std::function<uint64_t()> sf2CatalogRevision,
-                      std::function<bool(uint16_t)> browserBankReselect);
+                      std::function<bool(uint16_t)> browserBankReselect,
+                      std::atomic<float>& boardDim,
+                      std::function<bool(unsigned)> auditionRequest,
+                      std::function<void()> auditionCancel);
     void onIdle() override;
     void valueChanged(VSTGUI::CControl*) override;
     void controlBeginEdit(VSTGUI::CControl*) override;
@@ -46,12 +50,12 @@ public:
                     const VSTGUI::CButtonState&,int32_t,int32_t,VSTGUI::CDataBrowser*) override;
     void dbSelectionChanged(VSTGUI::CDataBrowser*) override;
 protected:
-    ~PresetBrowserView() noexcept override = default;
+    ~PresetBrowserView() noexcept override;
 private:
     static constexpr int kPrevious=3101,kNext=3102,kToggle=3103,
                          kFilter=3104,kBankFilter=3105,kLoadSf2=3106,kReset=3107,
                          kLoadRom=3108,kActiveBank=3109,kDirectPreset=3110,
-                         kMainPage=3111,
+                         kMainPage=3111,kBoardDim=3112,
                          kReverbType=1200,kChorusType=1201;
     static constexpr int kGuiFirst=1100,kGuiCount=12;
     static constexpr int kMasterVolume=1001; // preserve P007 original Win95 master ParamID
@@ -65,6 +69,12 @@ private:
     std::function<std::string()> sf2CurrentPath_;
     std::function<uint64_t()> sf2CatalogRevision_;
     std::function<bool(uint16_t)> browserBankReselect_;
+    std::atomic<float>& boardDim_;
+    std::function<void()> auditionCancel_;
+    VSTGUI::CView* faceplate_=nullptr;
+    VSTGUI::CControl* dimControl_=nullptr;
+    float lastBoardDim_=-1.f;
+    void SyncDimmer();
     uint64_t lastCatalogRevision_=0;
     std::string lastStatus_,lastPath_,lastHardwareInfo_;
     uint16_t bank_=0;

@@ -8,6 +8,7 @@
 #include "PresetCatalog.h"
 #include "DosBoxRuntimeHost.hpp"
 #include "RealtimeQueues.hpp"
+#include "IsaAudition.hpp"
 #include "HostRateConverter.hpp"
 #include "HostDemandSession.hpp"
 #include "MasterGainPlan.hpp"
@@ -46,6 +47,10 @@ class DosBoxVst3Shell final : public Steinberg::Vst::SingleComponentEffect,
     rt::HostDemandSession hostDemand_{};
     rt::MasterGainPlan legacyMaster_{};
     rt::MidiBlockBatch legacyMidi_{};
+    rt::IsaAudition isaAudition_{};
+    std::uint64_t isaRecoveryEpoch_=0; // runtimeMutex_ / process thread
+    std::atomic<float> boardDim_{0.f}; // UI-only, no DSP parameter or project bytes
+    bool queueIsaAudition(unsigned index) noexcept;
     // Experimental clock path only; native acceptance required before default.
     bool demandRequested_=false;
     std::atomic<unsigned> latencySamples_{0};

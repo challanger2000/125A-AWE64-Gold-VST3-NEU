@@ -1,5 +1,9 @@
 # AKTUELLE VERSION – verbindlicher Stand
 
+## 29.11.2026 — WAV owner QA PASS, PCB DIM / ISA audition candidate (NOT VERIFIED)
+
+Owner-provided actual native Windows Plugin Tester 0.3.3: 41/0/0, Steinberg validator 47/47 on WAV baseline 8e8b2a8; generic multi-instance controller oracle NOT TESTED. Authorized follow-up adds UI-only dim and four finite audition notes via original guest MIDI path. Portable policy optimized and ASan/UBSan PASS. New native GUI, PCM, WAV regression and Studio Pro NOT RUN. See docs/WAV-IMPORT-1.1.md.
+
 ## 29.11.2026 — WAV completion candidate (NOT VERIFIED)
 
 Actual old candidate modal in Wine PASS; original stereo PCM and legacy SF2 regression PASS. Source-confirmed notification gap if editor closes before async load commits; controller UI timer correction and expanded active WAV/loop/recall tests added. Native module/validator and private playback retest pending. No Final 1.0 or engine changes. See docs/WAV-IMPORT-1.1.md.
