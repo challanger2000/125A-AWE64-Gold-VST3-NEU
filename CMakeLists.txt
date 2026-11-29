@@ -181,7 +181,7 @@ void PresetBrowserView::ChooseSf2() {
     OPENFILENAMEW dialog{};
     dialog.lStructSize=sizeof(dialog);
     dialog.hwndOwner=GetForegroundWindow();
-    dialog.lpstrFilter=L"SoundFont (*.sf2)\0*.sf2\0\0";
+    dialog.lpstrFilter=L"SoundFont or WAV (*.sf2;*.wav)\0*.sf2;*.wav\0SoundFont (*.sf2)\0*.sf2\0WAV sample (*.wav)\0*.wav\0\0";
     dialog.lpstrFile=filename;
     dialog.nMaxFile=32768;
     dialog.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
@@ -201,6 +201,7 @@ void PresetBrowserView::ChooseSf2() {
 }
 ]=])
   set(AWE64_GUI_SRC "${AWE64_GUI_BEFORE}${AWE64_SF2_DIALOG}${AWE64_GUI_AFTER}")
+  string(REPLACE [=[kLoadSf2,"SF2")]=] [=[kLoadSf2,"SF2/WAV")]=] AWE64_GUI_SRC "${AWE64_GUI_SRC}")
   string(REPLACE [=[L"Das originale AWE-ROM liegt bereits im privaten VST3 und wird "]=]
       [=[L"Das AWE-Wave-ROM muss im privaten VST3-Ordner liegen. "]=]
       AWE64_GUI_SRC "${AWE64_GUI_SRC}")

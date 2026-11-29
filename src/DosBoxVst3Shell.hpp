@@ -61,6 +61,9 @@ class DosBoxVst3Shell final : public Steinberg::Vst::SingleComponentEffect,
     AWE125::PresetCatalog startedCatalog_{};
     std::uint64_t displayedRevision_=0;
     using BankDigest=std::array<std::uint8_t,32>;
+    using EmbeddedBank=std::shared_ptr<const std::vector<std::uint8_t>>;
+    EmbeddedBank embeddedBank_; // selectionMutex_: same accepted identity as path and digest
+    bool bankDirtyPending_=false; // selectionMutex_, notify host on GUI thread
     struct RecallControls {
         unsigned volume=10000;
         std::array<std::uint8_t,2> effects{4,2},sends{};
@@ -70,7 +73,8 @@ class DosBoxVst3Shell final : public Steinberg::Vst::SingleComponentEffect,
                             AWE125::PresetCatalog* = nullptr,
                             std::unique_ptr<integration::DosBoxRuntimeHost>* retired=nullptr,
                             const std::atomic<bool>* cancel=nullptr,
-                            std::string* acceptedPath=nullptr,const BankDigest* acceptedDigest=nullptr);
+                            std::string* acceptedPath=nullptr,const BankDigest* acceptedDigest=nullptr,
+                            EmbeddedBank embedded={});
     std::vector<std::uint8_t> requestedBankBytes_; // protected by runtimeMutex_
     std::uint64_t refreshBrowserCatalog();
     void stopRuntimeLocked() noexcept;
@@ -83,9 +87,10 @@ class DosBoxVst3Shell final : public Steinberg::Vst::SingleComponentEffect,
                      const std::vector<std::uint8_t>* = nullptr) const;
     void publishCatalogLocked(AWE125::PresetCatalog&&,std::string* acceptedPath=nullptr,
                               const BankDigest* digest=nullptr,std::string* startedName=nullptr,
-                              bool editorWorker=false);
+                              bool editorWorker=false,EmbeddedBank embedded={});
     bool requestSoundFont(const std::string&,int expectedProgram=-1,const BankDigest* expectedDigest=nullptr,
-                          const RecallControls* recall=nullptr,const std::atomic<bool>* cancel=nullptr);
+                          const RecallControls* recall=nullptr,const std::atomic<bool>* cancel=nullptr,
+                          EmbeddedBank embedded={});
     bool queueEditorBank(std::string path);
     std::string requestedSoundFont();
     std::string soundFontStatus();

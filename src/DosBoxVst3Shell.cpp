@@ -4,6 +4,7 @@
 #include "CreativeMidiControllers.hpp"
 #include "CreativeEffectMidi.hpp"
 #include "ExternalSoundFont.hpp"
+#include "WavToSf2.hpp"
 #include "DisplayStatus.hpp"
 #include "Sf2SampleRam.hpp"
 #include "PresetBrowserView.h"
@@ -38,6 +39,19 @@ constexpr std::array<const char*,12> kControlLabels{
 // accidentally claiming bit-identical recall with an old P007 VM version.
 constexpr std::array<std::uint8_t,4> kSignature{{'D','B','X','D'}};
 constexpr std::size_t kStateLength = 11;
+constexpr std::uint32_t kMaxEmbeddedBank=32u*1024u*1024u;
+// The v7 payload is an already prepared, canonical SF2 2.00 RAM bank.
+// Never permit a legacy conversion to change saved bytes on restore.
+bool validateEmbeddedBank(std::vector<std::uint8_t>& bytes) {
+    if(bytes.size()<12||bytes.size()>kMaxEmbeddedBank)return false;
+    if(guest::stageCreativeDosBank(bytes)!=guest::BankStageResult::OriginalSf2_200||
+       !guest::validateSf2Structure(bytes))return false;
+    const auto ram=guest::sampleRamBytes(bytes);
+    if(ram==0||ram==guest::unknownSampleRam)return false;
+    // Existing budget adaptation must be a no-op on a saved canonical bank.
+    auto staged=bytes;
+    return guest::stageCreativePresetBudget(staged)&&staged==bytes;
+}
 // Non-realtime: identity of the exact accepted guest bytes, not metadata.
 bool hashBank(const std::vector<std::uint8_t>& bytes,std::array<std::uint8_t,32>& digest) noexcept {
     if(bytes.empty()||bytes.size()>32ull*1024*1024)return false;
@@ -141,6 +155,15 @@ bool DosBoxVst3Shell::queueEditorBank(std::string path) {
     // (disk read, validation, staging, DOS startup and old-runtime retirement)
     // is done by the component-owned non-realtime worker.
     return editorBankLoad_.start([this,path=std::move(path)](const std::atomic<bool>& cancel){
+        auto ext=std::filesystem::u8path(path).extension().u8string();
+        for(auto& c:ext)if(c>=u8'A'&&c<=u8'Z')c=static_cast<char8_t>(c+32);
+        if(ext==u8".wav"){
+            auto bank=std::make_shared<std::vector<std::uint8_t>>();
+            guest::wavimport::Info info{};
+            if(guest::wavimport::read(std::filesystem::u8path(path),*bank,info)!=guest::wavimport::Error::None||
+               cancel.load(std::memory_order_acquire))return false;
+            return requestSoundFont(path,-1,nullptr,nullptr,&cancel,std::move(bank));
+        }
         return requestSoundFont(path,-1,nullptr,nullptr,&cancel);
     });
 }
@@ -149,7 +172,7 @@ tresult PLUGIN_API DosBoxVst3Shell::terminate() {
     return SingleComponentEffect::terminate();
 }
 void DosBoxVst3Shell::publishCatalogLocked(AWE125::PresetCatalog&& candidate,
-    std::string* acceptedPath,const BankDigest* digest,std::string* startedName,bool editorWorker) {
+    std::string* acceptedPath,const BankDigest* digest,std::string* startedName,bool editorWorker,EmbeddedBank embedded) {
     // Caller holds lifecycle lock. Controller writes and UI snapshot publish
     // share the selection lock; audio reads only under lifecycle lock.
     std::lock_guard<std::mutex> lock(selectionMutex_);
@@ -170,18 +193,25 @@ void DosBoxVst3Shell::publishCatalogLocked(AWE125::PresetCatalog&& candidate,
     if(acceptedPath||digest){
         requestedBankDigest_=digest?*digest:BankDigest{};
         requestedBankDigestValid_=digest!=nullptr;
+        embeddedBank_=std::move(embedded);
+        bankDirtyPending_=editorWorker;
     }
     if(startedName)startedBank_.swap(*startedName);
     catalogRevision_.fetch_add(1,std::memory_order_release);
 }
 bool DosBoxVst3Shell::requestSoundFont(const std::string& path,int expectedProgram,
-                                      const BankDigest* expectedDigest,const RecallControls* recall,const std::atomic<bool>* cancel) {
+                                      const BankDigest* expectedDigest,const RecallControls* recall,const std::atomic<bool>* cancel,EmbeddedBank embedded) {
     try {
         if(cancel&&cancel->load(std::memory_order_acquire))return false;
         if(path.size()>32768 || path.find('\0')!=std::string::npos)return false;
         std::vector<std::uint8_t> bytes;bool adapted=false;
         bool haveBytes=false;
-        if(path.empty()){
+        if(embedded){
+            if(path.empty())return false;
+            bytes=*embedded;
+            if(!validateEmbeddedBank(bytes))return false;
+            haveBytes=true;
+        }else if(path.empty()){
             const auto binary=integration::DosBoxRuntimeHost::pluginBinaryPath();
             haveBytes=guest::readDefaultBankSnapshot(integration::DosBoxRuntimeHost::privateAssetsDir(binary)/"SYNTHGM.SF2",bytes);
         }else{
@@ -195,6 +225,7 @@ bool DosBoxVst3Shell::requestSoundFont(const std::string& path,int expectedProgr
         if(haveBytes){
             if(!loadCatalog(path,candidate,&bytes))return false;
         }else candidate.SetOriginalCreativeMidiNumbers();
+        if(embedded&&(candidate.Entries().size()!=1||!candidate.Find(0,0)))return false;
         if(expectedProgram>=0 && (expectedProgram>127||!candidate.Find(0,static_cast<std::uint8_t>(expectedProgram))))return false;
         std::string acceptedPath=path;
         std::lock_guard<std::mutex> transition(transitionMutex_);
@@ -219,7 +250,7 @@ bool DosBoxVst3Shell::requestSoundFont(const std::string& path,int expectedProgr
         {
             std::lock_guard<std::mutex> lock(selectionMutex_);
             sameSelection=requestedBank_==path&&requestedBankDigestValid_==haveBytes&&
-                          (!haveBytes||requestedBankDigest_==digest);
+                          (!haveBytes||requestedBankDigest_==digest)&&bool(embeddedBank_)==bool(embedded);
         }
         if(sameSelection&&(!runtime_||!runtime_->finished()))return applyRecall();
         if(runtime_&&haveBytes&&runtime_->residentReloadAvailable()){
@@ -245,7 +276,7 @@ bool DosBoxVst3Shell::requestSoundFont(const std::string& path,int expectedProgr
             }
             try{
                 if(result==State::Loaded){
-                    publishCatalogLocked(std::move(candidate),&acceptedPath,&digest,&acceptedStarted,cancel!=nullptr);
+                    publishCatalogLocked(std::move(candidate),&acceptedPath,&digest,&acceptedStarted,cancel!=nullptr,embedded);
                     requestedBankBytes_.swap(bytes);
                     startedSampleRamBytes_.store(sampleRam,std::memory_order_release);
                     if(!applyRecall()){engine->failResidentBank();guestStatus_.store(-2,std::memory_order_release);return false;}
@@ -262,8 +293,8 @@ bool DosBoxVst3Shell::requestSoundFont(const std::string& path,int expectedProgr
             }
         }
         if(runtime_) {
-            if(!startRuntimeLocked(lifecycle,path,&bytes,&candidate,&retired,cancel,&acceptedPath,haveBytes?&digest:nullptr))return false;
-        } else publishCatalogLocked(std::move(candidate),&acceptedPath,haveBytes?&digest:nullptr,nullptr,cancel!=nullptr);
+            if(!startRuntimeLocked(lifecycle,path,&bytes,&candidate,&retired,cancel,&acceptedPath,haveBytes?&digest:nullptr,embedded))return false;
+        } else publishCatalogLocked(std::move(candidate),&acceptedPath,haveBytes?&digest:nullptr,nullptr,cancel!=nullptr,embedded);
         requestedBankBytes_.swap(bytes);
         const bool applied=applyRecall();
         lifecycle.unlock();
@@ -274,12 +305,20 @@ bool DosBoxVst3Shell::requestSoundFont(const std::string& path,int expectedProgr
 std::uint64_t DosBoxVst3Shell::refreshBrowserCatalog() {
     // Only the UI thread writes originalMidiCatalog_. The audio thread never
     // reads it. Activation publishes a separate immutable-by-lock snapshot.
-    std::lock_guard<std::mutex> lock(selectionMutex_);
-    const auto revision=catalogRevision_.load(std::memory_order_relaxed);
-    if(revision!=displayedRevision_) {
-        originalMidiCatalog_=startedCatalog_;
-        displayedRevision_=revision;
+    std::uint64_t revision;
+    bool dirty=false;
+    {
+        std::lock_guard<std::mutex> lock(selectionMutex_);
+        revision=catalogRevision_.load(std::memory_order_relaxed);
+        if(revision!=displayedRevision_) {
+            originalMidiCatalog_=startedCatalog_;
+            displayedRevision_=revision;
+        }
+        dirty=bankDirtyPending_;
+        bankDirtyPending_=false;
     }
+    // SDK UI-thread callback, never under a lock or on the loader worker.
+    if(dirty)(void)SingleComponentEffect::setDirty(true);
     return revision;
 }
 void DosBoxVst3Shell::stopRuntimeLocked() noexcept {
@@ -296,7 +335,7 @@ bool DosBoxVst3Shell::startRuntimeLocked(std::unique_lock<std::mutex>& lifecycle
                                         const std::vector<std::uint8_t>* validatedBank,
                                         AWE125::PresetCatalog* preparedCatalog,
                                         std::unique_ptr<integration::DosBoxRuntimeHost>* retired,
-                                        const std::atomic<bool>* cancel,std::string* acceptedPath,const BankDigest* acceptedDigest) {
+                                        const std::atomic<bool>* cancel,std::string* acceptedPath,const BankDigest* acceptedDigest,EmbeddedBank embedded) {
     try {
         auto engine=std::make_unique<integration::DosBoxRuntimeHost>();
         const auto ownBinary=engine->pluginBinaryPath();
@@ -352,7 +391,7 @@ bool DosBoxVst3Shell::startRuntimeLocked(std::unique_lock<std::mutex>& lifecycle
         timedProcessing_.store(wasProcessing,std::memory_order_release);
         demandActive_.store(runtime_->clocked(),std::memory_order_release);
         publishCatalogLocked(std::move(candidate),acceptedPath,
-                             loadFromDisk?&diskDigest:acceptedDigest,&acceptedStarted,cancel!=nullptr);
+                             loadFromDisk?&diskDigest:acceptedDigest,&acceptedStarted,cancel!=nullptr,embedded);
         // Publish only after successful replacement; a rejected load keeps
         // the previous RAM value and bank. Initial boot hides RAM until ready.
         guestStatus_.store(1,std::memory_order_release);
@@ -860,15 +899,16 @@ tresult PLUGIN_API DosBoxVst3Shell::getState(IBStream* stream) {
     std::array<std::uint8_t,kStateLength> image{};
     for(unsigned i=0;i<4;i++)image[i]=kSignature[i];
     std::string selected;BankDigest digest{};bool identified=false;std::uint8_t selectedProgram=0;
+    EmbeddedBank embedded;
     {std::lock_guard<std::mutex> lock(selectionMutex_);selected=requestedBank_;digest=requestedBankDigest_;identified=requestedBankDigestValid_;
-        selectedProgram=program_.load(std::memory_order_acquire);}
+        selectedProgram=program_.load(std::memory_order_acquire);embedded=embeddedBank_;}
     const std::array<std::uint8_t,2> effects{reverbType_.load(std::memory_order_acquire),chorusType_.load(std::memory_order_acquire)};
     std::array<std::uint8_t,2> sends{reverbSend_.load(std::memory_order_acquire),chorusSend_.load(std::memory_order_acquire)};
     std::array<std::uint8_t,10> controls{};
     for(unsigned i=0;i<10;++i)controls[i]=voiceControls_[i].load(std::memory_order_acquire);
     const bool edited=std::any_of(controls.begin(),controls.end(),[](auto v){return v!=0;});
     // v6 = complete v5 controls + path + SHA-256 of exact guest bytes.
-    image[4]=identified?6:(edited?5:((sends[0]||sends[1])?4:((effects[0]!=4||effects[1]!=2)?3:(selected.empty()?1:2))));
+    image[4]=embedded?7:identified?6:(edited?5:((sends[0]||sends[1])?4:((effects[0]!=4||effects[1]!=2)?3:(selected.empty()?1:2))));
     image[5]=bank_.load(std::memory_order_acquire);
     image[6]=selectedProgram;
     const auto level=static_cast<std::uint32_t>(std::lround(
@@ -891,6 +931,14 @@ tresult PLUGIN_API DosBoxVst3Shell::getState(IBStream* stream) {
            written!=static_cast<int32>(n)))return kResultFalse;
     if(identified&&(stream->write(digest.data(),static_cast<int32>(digest.size()),&written)!=kResultOk||
                    written!=static_cast<int32>(digest.size())))return kResultFalse;
+    if(embedded){
+        if(!identified||embedded->empty()||embedded->size()>kMaxEmbeddedBank)return kResultFalse;
+        const auto count=static_cast<std::uint32_t>(embedded->size());
+        std::array<std::uint8_t,4> size{std::uint8_t(count),std::uint8_t(count>>8),std::uint8_t(count>>16),std::uint8_t(count>>24)};
+        if(stream->write(size.data(),4,&written)!=kResultOk||written!=4||
+           stream->write(const_cast<std::uint8_t*>(embedded->data()),static_cast<int32>(count),&written)!=kResultOk||
+           written!=static_cast<int32>(count))return kResultFalse;
+    }
     return kResultOk;
 }
 tresult PLUGIN_API DosBoxVst3Shell::setState(IBStream* stream) {
@@ -900,7 +948,7 @@ tresult PLUGIN_API DosBoxVst3Shell::setState(IBStream* stream) {
     if(stream->read(image.data(),static_cast<int32>(image.size()),&read)!=kResultOk||
        read!=static_cast<int32>(image.size())||
        !std::equal(kSignature.begin(),kSignature.end(),image.begin())||
-       (image[4]<1||image[4]>6)||image[9]!=0x5a||image[10]!=0xa5||
+       (image[4]<1||image[4]>7)||image[9]!=0x5a||image[10]!=0xa5||
        image[5]!=0||image[6]>127)return kResultFalse;
     const unsigned volume=image[7]|(static_cast<unsigned>(image[8])<<8);
     if(volume>10000)return kResultFalse;
@@ -922,11 +970,27 @@ tresult PLUGIN_API DosBoxVst3Shell::setState(IBStream* stream) {
            read!=static_cast<int32>(n)))return kResultFalse;
     }
     BankDigest expected{};
-    if(image[4]==6&&(stream->read(expected.data(),static_cast<int32>(expected.size()),&read)!=kResultOk||
+    if(image[4]>=6&&(stream->read(expected.data(),static_cast<int32>(expected.size()),&read)!=kResultOk||
                      read!=static_cast<int32>(expected.size())))return kResultFalse;
+    EmbeddedBank embedded;
+    if(image[4]==7){
+        if(selected.empty()||image[6]!=0)return kResultFalse;
+        std::array<std::uint8_t,4> size{};
+        if(stream->read(size.data(),4,&read)!=kResultOk||read!=4)return kResultFalse;
+        const auto count=guest::le32(size.data());
+        if(count<12||count>kMaxEmbeddedBank)return kResultFalse;
+        try{
+            auto payload=std::make_shared<std::vector<std::uint8_t>>(count);
+            if(stream->read(payload->data(),static_cast<int32>(count),&read)!=kResultOk||
+               read!=static_cast<int32>(count))return kResultFalse;
+            BankDigest actual{};
+            if(!hashBank(*payload,actual)||actual!=expected||!validateEmbeddedBank(*payload))return kResultFalse;
+            embedded=std::move(payload);
+        }catch(...){return kResultFalse;}
+    }
     const RecallControls recall{volume,effects,sends,controls};
     editorBankLoad_.cancelAndJoin();
-    return requestSoundFont(selected,image[6],image[4]==6?&expected:nullptr,&recall)?kResultOk:kResultFalse;
+    return requestSoundFont(selected,image[6],image[4]>=6?&expected:nullptr,&recall,embedded)?kResultOk:kResultFalse;
 }
 tresult PLUGIN_API DosBoxVst3Shell::setComponentState(IBStream* stream) {
     return setState(stream);

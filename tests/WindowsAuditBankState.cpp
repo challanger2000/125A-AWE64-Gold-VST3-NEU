@@ -16,6 +16,8 @@
 #include <cstring>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <iostream>
 #include <string>
 #include "StateIdentityAssertions.hpp"
@@ -138,6 +140,57 @@ int main(int argc,char** argv){
     // sample-only replacement, even with identical preset IDs/names.
     S::MemoryStream pinned;
     if(component->getState(&pinned)!=S::kResultOk)return fail("save pinned bank");
+    // Independent v7 wire fixture: use exact v6 hash of existing canonical SF2,
+    // change the path to one that has NEVER existed, append the embedded bytes.
+    // The test intentionally exercises the actual native component, not a mock.
+    std::ifstream input(a,std::ios::binary);
+    std::vector<std::uint8_t> payload((std::istreambuf_iterator<char>(input)),{});
+    if(payload.empty())return fail("v7 payload fixture");
+    auto append32=[](std::vector<std::uint8_t>& dst,std::uint32_t n){
+        for(unsigned i=0;i<4;++i)dst.push_back(static_cast<std::uint8_t>(n>>(i*8)));
+    };
+    const std::string absent=a+".never-created.wav";
+    if(std::filesystem::exists(absent))return fail("v7 missing-source control");
+    const auto* raw=reinterpret_cast<const std::uint8_t*>(pinned.getData());
+    const auto bytes=static_cast<std::size_t>(pinned.getSize());
+    if(bytes!=29+a.size()+32||raw[4]!=6)return fail("v6 fixture wire shape");
+    std::vector<std::uint8_t> v7(raw,raw+25);
+    v7[4]=7;
+    append32(v7,static_cast<std::uint32_t>(absent.size()));
+    v7.insert(v7.end(),absent.begin(),absent.end());
+    v7.insert(v7.end(),raw+bytes-32,raw+bytes);
+    append32(v7,static_cast<std::uint32_t>(payload.size()));
+    v7.insert(v7.end(),payload.begin(),payload.end());
+    auto restoreV7=[&](V::IComponent* target,std::vector<std::uint8_t>& incoming){
+        S::MemoryStream stream(incoming.data(),incoming.size());return target->setState(&stream);
+    };
+    auto exactV7=[&](V::IComponent* target,const std::vector<std::uint8_t>& expected){
+        S::MemoryStream stream;
+        return target->getState(&stream)==S::kResultOk&&
+            stream.getSize()==static_cast<S::int64>(expected.size())&&
+            std::memcmp(stream.getData(),expected.data(),expected.size())==0;
+    };
+    V::IComponent* embeddedFresh=nullptr;
+    if(factory->createInstance(info.cid,V::IComponent::iid,reinterpret_cast<void**>(&embeddedFresh))!=S::kResultOk||
+       !embeddedFresh||embeddedFresh->initialize(&host)!=S::kResultOk)return fail("v7 new component");
+    if(restoreV7(embeddedFresh,v7)!=S::kResultOk||!exactV7(embeddedFresh,v7))return fail("v7 independent restore");
+    auto corrupt=v7;corrupt.back()^=1;
+    auto truncated=v7;truncated.pop_back();
+    auto oversized=v7;const auto lengthAt=v7.size()-payload.size()-4;
+    for(unsigned i=0;i<4;++i)oversized[lengthAt+i]=255;
+    for(auto* invalid:{&corrupt,&truncated,&oversized}){
+        if(restoreV7(embeddedFresh,*invalid)==S::kResultOk||!exactV7(embeddedFresh,v7))
+            return fail("v7 negative restore or rollback");
+    }
+    if(!exact(a,0))return fail("v7 cross-instance isolation");
+    auto ordinary=state(a,0);
+    if(restoreV7(embeddedFresh,ordinary)!=S::kResultOk)return fail("v7 return to external SF2");
+    S::MemoryStream ordinarySaved;
+    if(embeddedFresh->getState(&ordinarySaved)!=S::kResultOk||
+       !matchesMigratedExternalState(ordinarySaved.getData(),static_cast<std::size_t>(ordinarySaved.getSize()),ordinary))
+        return fail("v6 compatibility after v7");
+    embeddedFresh->terminate();embeddedFresh->release();
+    std::cout<<"WAV_EMBEDDED_V7_NATIVE_MISSING_SOURCE_ROLLBACK_ISOLATION_PASS"<<std::endl;
     const auto backup=std::filesystem::path(a+".original");
     const auto different=std::filesystem::path(a).parent_path()/"same_metadata.sf2";
     std::error_code ec;std::filesystem::copy_file(a,backup,ec);

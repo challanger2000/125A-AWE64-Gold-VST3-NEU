@@ -1,5 +1,9 @@
 # Änderungsverlauf
 
+## 29.11.2026 — WAV import integration candidate (NOT VERIFIED)
+
+Portable converter optimized + ASan/UBSan PASS run 46297163052. SF2/WAV dialog and embedded v7 state candidate integrated; native synthetic state test includes fresh restore without source, tamper/truncation/oversize rollback and legacy v6 compatibility. Real guest playback, host dirty timing and Studio Pro NOT RUN. Frozen Final 1.0.0 untouched. See docs/WAV-IMPORT-1.1.md.
+
 ## 29.11.2026 — 1.1 WAV import, isolated conversion milestone (NOT VERIFIED)
 
 Owner authorized separate WAV import development. Stable Final 1.0.0 untouched. Branch `develop/v1.1-wav-import` starts from ac6a1a8; compared production/test/tool blob inventory against Final build source 6db7e5d, only CMake and factory version strings differ. New converter and independent PCM/metadata/boundary tests; no GUI, state, runtime, original assets or engine modification at this stage. Native playback, UI, project recall, host dirty handling, high-rate resampling and end-to-end testing NOT RUN. See docs/WAV-IMPORT-1.1.md.
