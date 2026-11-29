@@ -261,6 +261,24 @@ int main(int argc,char** argv){
             for(unsigned k=0;k<512;++k){quiet.write(reinterpret_cast<const char*>(&l[k]),4);quiet.write(reinterpret_cast<const char*>(&r[k]),4);}
         }
         quiet.close();
+        // Measure the actual silent lead-in, not just the subsequent pitch.
+        // Leave the native synthetic fixture gate independent of Creative PCM.
+        if(original){
+            std::ifstream q(out/"pre-note.f32",std::ios::binary);
+            if(!q)return false;
+            q.seekg(-static_cast<std::streamoff>(28*512*2*4),std::ios::end);
+            double sum[2]{},peak[2]{};
+            for(unsigned i=0;i<28*512;++i)for(unsigned ch=0;ch<2;++ch){
+                float v=0;if(!q.read(reinterpret_cast<char*>(&v),4)||!std::isfinite(v))return false;
+                sum[ch]+=v*v;peak[ch]=std::max(peak[ch],std::abs(static_cast<double>(v)));
+            }
+            for(unsigned ch=0;ch<2;++ch){
+                const double rms=std::sqrt(sum[ch]/(28.*512.));
+                const bool pass=rms<.001&&peak[ch]<.005;
+                std::cout<<"DIAGNOSTIC_SILENCE CH="<<ch<<" RMS="<<rms<<" PEAK="<<peak[ch]<<" "<<(pass?"PASS":"FAIL")<<"\n";
+                if(!pass)++failures;
+            }
+        }
         now=state();
         const bool correct=valid?(accepted&&now!=old&&expectedPath(now,file)&&exactImported(now,probeRead(file))&&handler.dirtyCount==dirty+1):
             (now==old&&handler.dirtyCount==dirty);
@@ -274,7 +292,7 @@ int main(int argc,char** argv){
             // Synthetic fixture is deliberately not the Creative synth; only
             // original mode compares frequencies against the imported samples.
             if(!tick(true,false,60))return false;
-            double power[2]{},real[2]{},imag[2]{};
+            double power[2]{},real[2]{},imag[2]{},mean[2]{};
             constexpr double pi=3.14159265358979323846;
             for(unsigned k=0;k<48;++k){
                 if(!tick())return false;
@@ -282,14 +300,15 @@ int main(int argc,char** argv){
                 if(k>=12&&k<40)for(unsigned n=0;n<512;++n)for(unsigned ch=0;ch<2;++ch){
                     const double v=(ch?r:l)[n],hz=(ch&&variant!=2?735.:441.)+147.*variant;
                     const double p=2*pi*hz*(512*k+n)/44100.;
-                    power[ch]+=v*v;real[ch]+=v*std::cos(p);imag[ch]+=v*std::sin(p);
+                    power[ch]+=v*v;real[ch]+=v*std::cos(p);imag[ch]+=v*std::sin(p);mean[ch]+=v;
                 }
             }
             for(unsigned ch=0;ch<2;++ch){
                 const double rms=std::sqrt(power[ch]/(28.*512.));
                 const double fraction=2*(real[ch]*real[ch]+imag[ch]*imag[ch])/std::max(28.*512.*power[ch],1.e-20);
-                const bool ok=rms>.002&&(!original||fraction>.20);
-                std::cout<<"DIAGNOSTIC_NOTE "<<repetition<<" "<<label<<" CH="<<ch<<" RMS="<<rms<<" EXPECTED_TONE_FRACTION="<<fraction<<" "<<(ok?"PASS":"FAIL")<<"\n";
+                const double dc=mean[ch]/(28.*512.);
+                const bool ok=rms>.002&&(!original||(fraction>.95&&std::abs(dc)<.002));
+                std::cout<<"DIAGNOSTIC_NOTE "<<repetition<<" "<<label<<" CH="<<ch<<" RMS="<<rms<<" EXPECTED_TONE_FRACTION="<<fraction<<" DC="<<dc<<" "<<(ok?"PASS":"FAIL")<<"\n";
                 if(!ok)++failures;
             }
             if(!tick(false,true,60)||!settle(120))return false;
