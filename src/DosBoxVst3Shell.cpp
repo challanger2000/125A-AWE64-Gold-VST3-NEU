@@ -7,6 +7,7 @@
 #include "DisplayStatus.hpp"
 #include "Sf2SampleRam.hpp"
 #include "PresetBrowserView.h"
+#include "EmbeddedArtwork.hpp"
 #include "pluginterfaces/base/ustring.h"
 #include "pluginterfaces/base/ibstream.h"
 #include "pluginterfaces/vst/vsttypes.h"
@@ -958,6 +959,7 @@ VSTGUI::CView* DosBoxVst3Shell::createCustomView(
 }
 IPlugView* PLUGIN_API DosBoxVst3Shell::createView(FIDString name) {
     if(name&&std::strcmp(name,ViewType::kEditor)==0){
+        if(!AWE125::embeddedArtworkAvailable())return nullptr;
         auto* editor=new VSTGUI::VST3Editor(this,"view","p007_p165.uidesc");
         editor->setDelegate(this);
         return editor;

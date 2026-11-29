@@ -1,4 +1,5 @@
 #include "PresetBrowserView.h"
+#include "EmbeddedArtwork.hpp"
 #include "vstgui/lib/cgradient.h"
 #include "vstgui/lib/cgraphicspath.h"
 #include "vstgui/lib/cbitmap.h"
@@ -37,7 +38,7 @@ constexpr Steinberg::Vst::ParamID kProgram=1000,kBankParam=1002;
 class FunctionalLayoutBackground final : public CView {
 public:
     explicit FunctionalLayoutBackground(const CRect& r)
-        : CView(r), photo_(new CBitmap("125A_P165_Original_Faceplate_1000x708.png")) {
+        : CView(r), photo_(loadEmbeddedArtwork(faceplateArtwork)) {
         setMouseEnabled(false);
     }
     ~FunctionalLayoutBackground() noexcept override {
@@ -183,7 +184,7 @@ public:
                const char* caption,CCoord sourceX)
         :CTextButton(r,listener,tag,caption),
          caption_(caption),sourceX_(sourceX),
-         atlas_(new CBitmap("125A_Button_Atlas_Hardware_Normal_Pressed.png")) {}
+         atlas_(loadEmbeddedArtwork(buttonArtwork)) {}
     ~GoldButton() noexcept override {
         if(atlas_)atlas_->forget();
     }
@@ -309,9 +310,7 @@ public:
         // a separate 134px PNG; no runtime image scaling or frame rotation.
         const bool isMaster=r.getWidth()>90.;
         frameSize_=isMaster?134.:58.;
-        frames_=new CBitmap(isMaster
-            ? "125A_Knob_Master_33frames_134px.png"
-            : "125A_Knob_Standard_33frames_58px.png");
+        frames_=loadEmbeddedArtwork(isMaster?masterKnobArtwork:standardKnobArtwork);
     }
     ~HardwareKnob() noexcept override {
         if(frames_)frames_->forget();

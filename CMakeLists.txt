@@ -362,22 +362,29 @@ void PresetBrowserView::Select(uint16_t bank,uint8_t program) {
 
   smtg_target_configure_version_file(AWE64GoldDOSBoxDev)
   awe64_stage_bundle_resources(AWE64GoldDOSBoxDev
-    "${CMAKE_CURRENT_SOURCE_DIR}/gui/resource/p007_p165.uidesc"
-    "${CMAKE_CURRENT_SOURCE_DIR}/gui/resource/125A_P165_Original_Faceplate_1000x708.png"
-    "${CMAKE_CURRENT_SOURCE_DIR}/gui/resource/125A_Button_Atlas_Hardware_Normal_Pressed.png"
-    "${CMAKE_CURRENT_SOURCE_DIR}/gui/resource/125A_Knob_Standard_33frames_58px.png"
-    "${CMAKE_CURRENT_SOURCE_DIR}/gui/resource/125A_Knob_Master_33frames_134px.png")
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/resource/p007_p165.uidesc")
   awe64_write_module_info(AWE64GoldDOSBoxDev)
-  # Preserve the original hardware sprites for the VSTGUI CBitmap loader.
+  # Numeric Windows resources avoid RC string-name quoting and VSTGUI path
+  # fallback. Keep the approved PNG source bytes; do not stage loose PNGs.
   set(AWE64_RESOURCE_RC "${CMAKE_CURRENT_BINARY_DIR}/awe64_p165_assets.rc")
-  file(WRITE "${AWE64_RESOURCE_RC}" "")
-  foreach(AWE64_ASSET IN ITEMS
-      "125A_P165_Original_Faceplate_1000x708.png"
-      "125A_Button_Atlas_Hardware_Normal_Pressed.png"
-      "125A_Knob_Standard_33frames_58px.png"
-      "125A_Knob_Master_33frames_134px.png")
+  file(WRITE "${AWE64_RESOURCE_RC}"
+    "#include \"${CMAKE_CURRENT_SOURCE_DIR}/gui/EmbeddedArtworkIds.h\"\n")
+  set(AWE64_ARTWORK_IDS AWE64_ART_FACEPLATE AWE64_ART_BUTTONS AWE64_ART_KNOB_STANDARD AWE64_ART_KNOB_MASTER)
+  set(AWE64_ARTWORK_FILES
+    "125A_P165_Original_Faceplate_1000x708.png"
+    "125A_Button_Atlas_Hardware_Normal_Pressed.png"
+    "125A_Knob_Standard_33frames_58px.png"
+    "125A_Knob_Master_33frames_134px.png")
+  get_target_property(AWE64_PACKAGE_DIR AWE64GoldDOSBoxDev SMTG_PLUGIN_PACKAGE_PATH)
+  foreach(AWE64_ART_ID AWE64_ASSET IN ZIP_LISTS AWE64_ARTWORK_IDS AWE64_ARTWORK_FILES)
     file(APPEND "${AWE64_RESOURCE_RC}"
-      "\"${AWE64_ASSET}\" PNG DISCARDABLE \"${CMAKE_CURRENT_SOURCE_DIR}/gui/resource/${AWE64_ASSET}\"\n")
+      "${AWE64_ART_ID} PNG DISCARDABLE \"${CMAKE_CURRENT_SOURCE_DIR}/gui/resource/${AWE64_ASSET}\"\n")
+    # Remove only the four known redundant files from incremental builds.
+    add_custom_command(TARGET AWE64GoldDOSBoxDev POST_BUILD
+      COMMAND "${CMAKE_COMMAND}" -E rm -f
+        "${AWE64_PACKAGE_DIR}/Contents/Resources/${AWE64_ASSET}"
+      VERBATIM)
   endforeach()
-  target_sources(AWE64GoldDOSBoxDev PRIVATE "${AWE64_RESOURCE_RC}")
+  target_sources(AWE64GoldDOSBoxDev PRIVATE "${AWE64_RESOURCE_RC}"
+    gui/EmbeddedArtwork.hpp gui/EmbeddedArtworkIds.h)
 endif()

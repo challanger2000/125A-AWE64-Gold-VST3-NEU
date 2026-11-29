@@ -1,5 +1,11 @@
 # Änderungsverlauf
 
+## 29.11.2026 — P165-Grafiken direkt aus der VST3-Ressourcentabelle (Quellkandidat, PARTIAL)
+
+Tatsächlicher lokaler PE-Parservergleich des früheren Windows-Artefakts 15270374169: alle vier eingebetteten PNG-Ressourcen sind byteidentisch mit den bisherigen losen Dateien. Die gespeicherten Ressourcennamen enthalten jedoch literal Anführungszeichen. Früherer Editor-Gegenversuch ohne lose Dateien zeigte fehlende Grafiken. Neuer Quellkandidat nutzt numerische PNG-IDs (12501–12504) und lädt per GetModuleHandleExW/FROM_ADDRESS das eigene VST3-Modul, FindResourceW/LoadResource/LockResource und die im gepinnten VSTGUI-Commit 02eadc0d2d8295a3b856678fb67901c756580faf vorhandene createBitmapFromMemory-API. Decodierte Größen und Scale 1 werden geprüft; fehlende oder nicht decodierbare Grafiken verweigern bereits createView. Keine Änderung an Layout, Bilddateien, UIDESC, DSP, EMU8000 oder Treibern. Die vier losen PNGs entfallen in neu gebauten Bundles; bei inkrementellem Link nur diese vier Dateien gezielt löschen. UIDESC und moduleinfo bleiben im Ressourcenordner.
+
+Tatsächlich lokal überprüft: bisherige PE-Ressourcen und Originalabmessungen (1000x708, 596x88, 58x1914, 134x4422). SDK-Signaturen am exakt gepinnten Upstream geprüft. Neuer Windows-Compile/Link, nativer Editor ohne lose Dateien, beschädigte Ressourcen, Screenshotvergleich und endgültige kombinierte Audio-/Performance-/DAW-Abnahme NOT RUN. Kein FINAL. Kein zusätzlicher CI-Fanout. Vor privater Auslieferung muss der konsolidierte Windows-Build die tatsächliche grafische Darstellung und vollständige Paketidentität nachweisen.
+
 ## 29.11.2026 — Creative-SF2LIB Kapazitätskorrektur bei privater Aktivierung (Quellkandidat, PARTIAL)
 
 Die installierten Originaldateien bleiben byteidentisch. Nur im bereits vorhandenen eindeutigen Aktivierungsverzeichnis werden die authentifizierten DOS-Gastprogramme korrigiert und deren vollständige Ausgabeidentität geprüft, vor Start des Gasts. Keine neuen privaten Laufzeitdateien erforderlich, keine Creative-Originaldatei oder korrigierte Binärdatei im Repository. Resident-Start, DOS4GW, ursprünglicher SysEx-Fix, Offline-/Clock-Policy, EMU8000, Engine, SF2-Preflight und P165-GUI bleiben ansonsten unverändert. Kein Eingriff im Audiocallback. Fehlerhafte Eingabe oder abweichende Ausgabe verhindert Aktivierung, kein stilles Zurückfallen.
