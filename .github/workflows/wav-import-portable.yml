@@ -1,0 +1,22 @@
+name: WAV import portable conversion gate
+on:
+  push:
+    branches: ['develop/v1.1-wav-import']
+    paths: ['src/WavToSf2.hpp','tests/WavToSf2Test.cpp','.github/workflows/wav-import-portable.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  conversion:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile exact new converter and existing validators
+        run: |
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Isrc -Igui tests/WavToSf2Test.cpp -o /tmp/wav-import-test
+          /tmp/wav-import-test
+      - name: Undefined behavior and memory checking
+        run: |
+          g++ -std=c++20 -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -Isrc -Igui tests/WavToSf2Test.cpp -o /tmp/wav-import-sanitize
+          ASAN_OPTIONS=detect_leaks=1 /tmp/wav-import-sanitize

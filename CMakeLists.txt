@@ -1,11 +1,14 @@
 cmake_minimum_required(VERSION 3.25)
-project(AWE64_Gold_DOSBoxX VERSION 0.0.0 LANGUAGES C CXX)
+project(AWE64_Gold_DOSBoxX VERSION 1.1.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 include(CTest)
 
 # Transport tests are portable and do not pretend that DOSBox-X is connected.
 if(BUILD_TESTING)
+  add_executable(WavToSf2Test tests/WavToSf2Test.cpp)
+  target_include_directories(WavToSf2Test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}/gui")
+  add_test(NAME WavToSf2Test COMMAND WavToSf2Test)
   find_package(Threads REQUIRED)
   find_package(Python3 COMPONENTS Interpreter REQUIRED)
   add_executable(CreativeGeneratorCapacityTest tests/CreativeGeneratorCapacityTest.cpp)

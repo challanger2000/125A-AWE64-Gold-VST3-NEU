@@ -1,5 +1,7 @@
 # 125A AWE64 Gold VST3 — Neustart
 
+**1.1 development branch:** WAV import preparation; frozen 1.0.0 in Final. See [current WAV milestone](docs/WAV-IMPORT-1.1.md); historical text below does not describe 1.0.0 release status.
+
 **Projektstatus:** Original-DOSBox-X-In-Process-DLL und Windows-VST3-Bundle mit originaler P165-GUI erfolgreich gebaut; **kein abgenommenes, musikalisch funktionsfähiges Instrument und kein Release.** Siehe [AKTUELLE-VERSION.md](AKTUELLE-VERSION.md).
 
 ## Festgelegte Architektur

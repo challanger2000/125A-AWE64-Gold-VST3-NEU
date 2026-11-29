@@ -1,5 +1,9 @@
 # AKTUELLE VERSION – verbindlicher Stand
 
+## 29.11.2026 — 1.1 WAV import, isolated conversion milestone (NOT VERIFIED)
+
+Owner authorized separate WAV import development. Stable Final 1.0.0 untouched. Branch `develop/v1.1-wav-import` starts from ac6a1a8; compared production/test/tool blob inventory against Final build source 6db7e5d, only CMake and factory version strings differ. New converter and independent PCM/metadata/boundary tests; no GUI, state, runtime, original assets or engine modification at this stage. Native playback, UI, project recall, host dirty handling, high-rate resampling and end-to-end testing NOT RUN. See docs/WAV-IMPORT-1.1.md.
+
 ## 29.11.2026 — Konsolidierter Build: GUI-Quellpin nachziehen (PARTIAL)
 
 Private Engineering-Lauf [46209379863](https://github.com/challanger2000/125A-Engineering/actions/runs/46209379863): vorgeschalteter Linux-Job SUCCESS, Windows-Cache und exakte Engine-Prüfsumme SUCCESS. Windows-Konfiguration FAIL an CMakeLists.txt:148: bisheriger GUI-Blob-Pin ace59c1d3303e6375987b7d1da31b43d6a39b913 erwartet trotz gezielt geänderter Ressourcenaufrufe noch alten Quelltext. Kein Compiler-/Editor-/Audio-Test erreicht. Den neuen GUI-Blob 41d7a548e50d28dc897c503d4b5bb3eac0c27d92 durch Umkehr ausschließlich der vier Ressourcenloader-Änderungen vollständig gegen den vorherigen Quelltext verglichen: exakt identisch. Die PNG-Blob-Identitäten bleiben unverändert. CMake-Pin aktualisiert, nicht deaktiviert; zusätzliche portable Prüfung vergleicht den Pin per git hash-object mit dem tatsächlich ausgecheckten Quelltext vor dem Windows-Build. Neue native Tests NOT RUN.
