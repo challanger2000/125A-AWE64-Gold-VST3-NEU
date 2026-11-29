@@ -4,6 +4,7 @@
 #include "public.sdk/source/vst/vstsinglecomponenteffect.h"
 #include "public.sdk/source/vst/vstparameters.h"
 #include "vstgui/plugin-bindings/vst3editor.h"
+#include "vstgui/lib/cvstguitimer.h"
 #include "PresetCatalog.h"
 #include "DosBoxRuntimeHost.hpp"
 #include "RealtimeQueues.hpp"
@@ -64,6 +65,8 @@ class DosBoxVst3Shell final : public Steinberg::Vst::SingleComponentEffect,
     using EmbeddedBank=std::shared_ptr<const std::vector<std::uint8_t>>;
     EmbeddedBank embeddedBank_; // selectionMutex_: same accepted identity as path and digest
     bool bankDirtyPending_=false; // selectionMutex_, notify host on GUI thread
+    VSTGUI::SharedPointer<VSTGUI::CVSTGUITimer> bankNotifyTimer_; // controller/UI thread only
+    void stopBankNotifyTimer() noexcept;
     struct RecallControls {
         unsigned volume=10000;
         std::array<std::uint8_t,2> effects{4,2},sends{};
@@ -95,7 +98,7 @@ class DosBoxVst3Shell final : public Steinberg::Vst::SingleComponentEffect,
     std::string requestedSoundFont();
     std::string soundFontStatus();
 public:
-    ~DosBoxVst3Shell() override {editorBankLoad_.cancelAndJoin();}
+    ~DosBoxVst3Shell() override {stopBankNotifyTimer();editorBankLoad_.cancelAndJoin();}
     Steinberg::tresult PLUGIN_API terminate() override;
     static Steinberg::FUnknown* createInstance(void*) {
         return static_cast<Steinberg::Vst::IAudioProcessor*>(new DosBoxVst3Shell());

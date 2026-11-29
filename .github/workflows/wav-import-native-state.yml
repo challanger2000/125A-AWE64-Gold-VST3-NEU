@@ -1,10 +1,13 @@
-name: WAV import native state gate (synthetic only)
+name: WAV 1.1 consolidated native module, state and validator gate
 on:
   push:
     branches: ['develop/v1.1-wav-import']
     paths:
       - 'src/**'
       - 'gui/PresetCatalog.h'
+      - 'tests/WindowsVst3HostPcmSmoke.cpp'
+      - 'CMakeLists.txt'
+      - '.github/workflows/wav-import-native-state.yml'
       - 'tests/WindowsAuditBankState.cpp'
   workflow_dispatch:
 permissions:
@@ -12,7 +15,7 @@ permissions:
 jobs:
   audit-bank-state:
     runs-on: windows-2022
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -69,7 +72,7 @@ jobs:
           $exe=(Get-ChildItem build-audit -Recurse -Filter awe64_vst3_host_pcm_smoke.exe | Select-Object -First 1).FullName
           Copy-Item -LiteralPath $exe -Destination wav-probe-stage
           Set-Content wav-probe-stage/BUILD-COMMIT.txt $env:GITHUB_SHA
-      - name: Native GUI WAV import and source-deleted recall
+      - name: Native WAV button, exact data, source-deleted recall and closed-editor dirty notification
         shell: pwsh
         timeout-minutes: 2
         run: |
@@ -79,6 +82,8 @@ jobs:
               w.setparams((2,2,44100,132300,'NONE','not compressed'))
               w.writeframes(b''.join(struct.pack('<hh',round(10000*math.sin(2*math.pi*441*n/44100)),round(10000*math.sin(2*math.pi*735*n/44100))) for n in range(132300)))
           '@ | Set-Content -Encoding utf8 "$env:RUNNER_TEMP\wav-fixture.py"
+          $env:AWE64_TEST_WAV_DIALOG_BOUNDARY='1'
+          $env:AWE64_TEST_CLOSE_AFTER_IMPORT='1'
           $env:AWE64_TEST_WAV_FILE=Join-Path $env:RUNNER_TEMP '125A Stereo Probe.wav'
           $env:AWE64_TEST_WAV_STATE_OUT=(Join-Path (Resolve-Path wav-probe-stage).Path 'native-imported-state.bin')
           python "$env:RUNNER_TEMP\wav-fixture.py" $env:AWE64_TEST_WAV_FILE
@@ -87,6 +92,17 @@ jobs:
           & (Resolve-Path wav-probe-stage/awe64_vst3_host_pcm_smoke.exe).Path $plugin --editor
           if ($LASTEXITCODE -ne 0) { throw 'Native WAV GUI or state oracle failed' }
           if (!(Test-Path $env:AWE64_TEST_WAV_STATE_OUT)) { throw 'Missing GUI-derived state' }
+      - name: Build exact SDK validator and stage local private test tools
+        shell: pwsh
+        run: |
+          cmake --build build-audit --config Release --target validator --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw 'Validator build failed' }
+          $validators=@(Get-ChildItem -LiteralPath 'build-audit' -Filter 'validator.exe' -Recurse -File)
+          if ($validators.Count -ne 1) { throw 'Expected one validator executable' }
+          Copy-Item -LiteralPath $validators[0].FullName -Destination wav-probe-stage
+          python tests/MakeSyntheticDemoExe.py --help
+          Copy-Item tests/MakeSyntheticDemoExe.py wav-probe-stage
+          Copy-Item tests/MakeRamSampleSf2.py wav-probe-stage
       - uses: actions/upload-artifact@v4
         if: always()
         with:

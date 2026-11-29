@@ -207,31 +207,36 @@ static std::vector<std::uint8_t> probeRead(const std::filesystem::path& path){
 }
 // Independent exact PCM oracle for test-owned, canonical 3-second stereo
 // PCM16 WAV. Check full channel contents and all SF2 interpolation guards.
-static bool probeWavState(const std::vector<std::uint8_t>& state,const std::vector<std::uint8_t>& wav){
+static bool probeWavState(const std::vector<std::uint8_t>& state,const std::vector<std::uint8_t>& wav,bool loop=false){
     constexpr unsigned frames=132300,words=frames+46;
-    if(state.size()<65||state[4]!=7||state[6]!=0||wav.size()!=44+frames*4u)return false;
+    if(state.size()<65||state[4]!=7||state[6]!=0||wav.size()!=44+frames*4u+(loop?68u:0u))return false;
     const auto pathLength=probe32(state,25);
     if(pathLength>32768||state.size()<65u+pathLength)return false;
     const auto begin=65u+pathLength;
     if(probe32(state,begin-4)!=state.size()-begin||state.size()-begin<12||
        std::memcmp(state.data()+begin,"RIFF",4)||std::memcmp(state.data()+begin+8,"sfbk",4))return false;
-    std::size_t pcm=0,headers=0;std::uint32_t pcmBytes=0,headerBytes=0;
+    std::size_t pcm=0,headers=0,gens=0;std::uint32_t pcmBytes=0,headerBytes=0,genBytes=0;
     for(std::size_t i=begin+12;i+8<=state.size();){
         const auto n=probe32(state,i+4);if(n>state.size()-i-8)return false;
         if(n>=4&&!std::memcmp(state.data()+i,"LIST",4))for(std::size_t j=i+12;j+8<=i+8+n;){
             const auto k=probe32(state,j+4);if(k>i+n-j)return false;
             if(!std::memcmp(state.data()+j,"smpl",4)){pcm=j+8;pcmBytes=k;}
             if(!std::memcmp(state.data()+j,"shdr",4)){headers=j+8;headerBytes=k;}
+            if(!std::memcmp(state.data()+j,"igen",4)){gens=j+8;genBytes=k;}
             j+=8+k+(k&1u);
         }
         i+=8+n+(n&1u);
     }
-    if(!pcm||!headers||pcmBytes!=words*4||headerBytes!=138)return false;
+    if(!pcm||!headers||!gens||pcmBytes!=words*4||headerBytes!=138||genBytes!=28)return false;
     for(unsigned c=0;c<2;++c){
         const auto q=headers+c*46;
         if(probe32(state,q+20)!=c*words||probe32(state,q+24)!=c*words+frames||
-           probe32(state,q+36)!=44100||state[q+40]!=60||state[q+42]!=1-c||
+           probe32(state,q+28)!=c*words+(loop?300u:8u)||probe32(state,q+32)!=c*words+(loop?132000u:40u)||
+           probe32(state,q+36)!=44100||state[q+40]!=(loop?64:60)||state[q+42]!=1-c||
            state[q+43]!=0||state[q+44]!=(c==0?4:2)||state[q+45]!=0)return false;
+        // pan, sampleModes, sampleID, terminal. Verify loop generator
+        // independently of the original engine's sustained-tone oracle.
+        if(probe32(state,gens+c*12+4)!=(54u|(loop?1u<<16:0u)))return false;
         for(unsigned n=0;n<frames;++n)
             if(std::memcmp(state.data()+pcm+2*(c*words+n),wav.data()+44+4*n+2*c,2))return false;
         for(unsigned n=frames;n<words;++n)if(state[pcm+2*(c*words+n)]||state[pcm+2*(c*words+n)+1])return false;
@@ -329,18 +334,24 @@ public:
 
 // Independent host-side gesture recorder. A genuine GUI click must
 // update the component AND report exactly one balanced edit per parameter.
-class ResetHostHandler final : public V::IComponentHandler {
+class ResetHostHandler final : public V::IComponentHandler,public V::IComponentHandler2 {
     std::atomic<S::uint32> refs_{1};
 public:
     std::array<unsigned,12> begin{},perform{},end{};
     bool invalid=false, armed=false;
     unsigned reject=0; // 1=begin, 2=perform
+    unsigned dirtyCount=0;
+    DWORD uiThread=GetCurrentThreadId();
+    bool badDirty=false;
     S::tresult PLUGIN_API queryInterface(const S::TUID iid,void** obj) override {
         if(!obj)return S::kInvalidArgument;
         *obj=nullptr;
         if(S::FUnknownPrivate::iidEqual(iid,V::IComponentHandler::iid)||
            S::FUnknownPrivate::iidEqual(iid,S::FUnknown::iid)){
             *obj=static_cast<V::IComponentHandler*>(this);addRef();return S::kResultOk;
+        }
+        if(S::FUnknownPrivate::iidEqual(iid,V::IComponentHandler2::iid)){
+            *obj=static_cast<V::IComponentHandler2*>(this);addRef();return S::kResultOk;
         }
         return S::kNoInterface;
     }
@@ -362,6 +373,13 @@ public:
         return S::kResultOk;
     }
     S::tresult PLUGIN_API restartComponent(S::int32) override{return S::kResultOk;}
+    S::tresult PLUGIN_API setDirty(S::TBool dirty) override{
+        if(!dirty||GetCurrentThreadId()!=uiThread)badDirty=true;
+        ++dirtyCount;return S::kResultOk;
+    }
+    S::tresult PLUGIN_API requestOpenEditor(S::FIDString) override{return S::kNotImplemented;}
+    S::tresult PLUGIN_API startGroupEdit() override{return S::kResultOk;}
+    S::tresult PLUGIN_API finishGroupEdit() override{return S::kResultOk;}
     void arm(unsigned refusal=0){begin.fill(0);perform.fill(0);end.fill(0);invalid=false;armed=true;reject=refusal;}
     bool passed() const {
         if(invalid)return false;
@@ -805,6 +823,11 @@ int main(int argc,char** argv) {
                     if(dialog.cancelled||!dialog.submitted.load())return fail("WAV picker automation did not complete (test infrastructure)");
                     std::cout<<"WAV_PICKER_RETURNED\n";
                 }
+                const bool closeAfter=std::getenv("AWE64_TEST_CLOSE_AFTER_IMPORT")!=nullptr;
+                if(closeAfter){
+                    if(view->removed()!=S::kResultOk||view->setFrame(nullptr)!=S::kResultOk)return fail("WAV early editor close");
+                    view->release();view=nullptr;
+                }
                 std::vector<std::uint8_t> saved;
                 const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(10);
                 while(std::chrono::steady_clock::now()<until){
@@ -818,6 +841,19 @@ int main(int argc,char** argv) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(20));
                 }
                 if(!probeWavState(saved,original))return fail("WAV actual GUI PCM oracle");
+                for(unsigned i=0;i<30;++i){
+                    while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+                if(resetHandler.dirtyCount!=1||resetHandler.badDirty)return fail("WAV host dirty exactly once on UI thread, including closed editor");
+                S::MemoryStream same(saved.data(),saved.size());
+                if(component->setState(&same)!=S::kResultOk)return fail("WAV same-state recall");
+                for(unsigned i=0;i<10;++i){
+                    while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+                if(resetHandler.dirtyCount!=1||resetHandler.badDirty)return fail("WAV recall dirty echo");
+                std::cout<<"WAV_HOST_DIRTY_UI_THREAD_ONCE_NO_RECALL_ECHO closeAfter="<<closeAfter<<" PASS\n";
                 if(!std::filesystem::remove(path))return fail("WAV fixture deletion");
                 V::IComponent* fresh=nullptr;
                 if(factory->createInstance(info.cid,V::IComponent::iid,reinterpret_cast<void**>(&fresh))!=S::kResultOk||
@@ -830,8 +866,11 @@ int main(int argc,char** argv) {
                 std::ofstream out(stateOut,std::ios::binary);
                 out.write(reinterpret_cast<const char*>(saved.data()),saved.size());out.close();
                 if(!out)return fail("WAV state output write");
-                if(view->removed()!=S::kResultOk||view->setFrame(nullptr)!=S::kResultOk)return fail("WAV editor removal");
-                view->release();DestroyWindow(parent);
+                if(view){
+                    if(view->removed()!=S::kResultOk||view->setFrame(nullptr)!=S::kResultOk)return fail("WAV editor removal");
+                    view->release();
+                }
+                DestroyWindow(parent);
                 controller->setComponentHandler(nullptr);controller->release();
                 if(component->terminate()!=S::kResultOk)return fail("WAV component terminate");
                 processor->release();component->release();factory->release();
@@ -1134,6 +1173,117 @@ int main(int argc,char** argv) {
             return pass;
         };
         const bool root=measure(60),octave=measure(72);
+        if(const char* wave=std::getenv("AWE64_TEST_ACTIVE_WAV")){
+            if(!root||!octave)return fail("WAV A precondition");
+            const auto wavPath=std::filesystem::absolute(std::filesystem::path(wave));
+            const auto waveBytes=probeRead(wavPath);
+            const auto stateA=probeRead(argv[3]);
+            if(waveBytes.size()!=44+132300u*4u+68u)return fail("WAV B loop fixture shape");
+            V::IEditController* control=nullptr;
+            if(component->queryInterface(V::IEditController::iid,reinterpret_cast<void**>(&control))!=S::kResultOk||!control)
+                return fail("Active WAV editor controller");
+            ResetHostHandler handler;
+            if(control->setComponentHandler(&handler)!=S::kResultOk)return fail("Active WAV host handler");
+            HWND parent=CreateWindowExW(0,L"STATIC",L"125A active WAV host",WS_OVERLAPPEDWINDOW,
+                 0,0,1050,780,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+            if(!parent)return fail("Active WAV HWND");
+            NativeEditorFrame frame(parent);
+            S::IPlugView* view=control->createView(V::ViewType::kEditor);
+            if(!view||view->setFrame(&frame)!=S::kResultOk||view->attached(parent,S::kPlatformTypeHWND)!=S::kResultOk)
+                return fail("Active WAV editor attach");
+            HWND surface=nullptr;RECT rc{};
+            for(HWND child=GetWindow(parent,GW_CHILD);child;child=GetWindow(child,GW_HWNDNEXT)){
+                RECT cr{};if(!GetClientRect(child,&cr)||cr.right<=0||cr.bottom<=0)continue;
+                const double sx=cr.right/1000.,sy=cr.bottom/708.;
+                if(sx<.5||sx>3.||std::abs(sx-sy)>.025)continue;
+                if(surface)return fail("Active WAV ambiguous surface");
+                surface=child;rc=cr;
+            }
+            if(!surface)return fail("Active WAV surface");
+            // Hold the original A note while loading a different stereo
+            // WAV with a non-default root and a real smpl loop.
+            if(!tick(true,false,60))return fail("WAV held A note");
+            for(unsigned i=0;i<32;++i)if(!tick())return fail("WAV held A settle");
+            WavDialogBoundaryProbe dialog(wavPath.wstring());dialog.accept=true;
+            if(!dialog.install(module))return fail("Active WAV test dialog boundary");
+            const LPARAM xy=MAKELPARAM(static_cast<WORD>(std::lround(940.*rc.right/1000.)),
+                                      static_cast<WORD>(std::lround(253.*rc.bottom/708.)));
+            SendMessageW(surface,WM_MOUSEMOVE,0,xy);
+            SendMessageW(surface,WM_LBUTTONDOWN,MK_LBUTTON,xy);
+            SendMessageW(surface,WM_LBUTTONUP,0,xy);
+            if(dialog.calls!=1||!dialog.valid||!dialog.restore())return fail("Active WAV click");
+            if(view->removed()!=S::kResultOk||view->setFrame(nullptr)!=S::kResultOk)return fail("Active WAV early close");
+            view->release();DestroyWindow(parent);
+            MSG msg{};
+            auto pump=[&](){while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}};
+            std::vector<std::uint8_t> stateB;
+            unsigned oldSaves=0;
+            const auto begin=Clock::now();
+            for(unsigned i=0;i<600;++i){
+                pump();if(!tick())return fail("Active WAV processing during switch");
+                S::MemoryStream image;
+                if(component->getState(&image)!=S::kResultOk)return fail("Active WAV save during switch");
+                const auto* p=reinterpret_cast<const std::uint8_t*>(image.getData());
+                std::vector<std::uint8_t> saved(p,p+image.getSize());
+                if(saved==stateA){++oldSaves;continue;}
+                if(!probeWavState(saved,waveBytes,true))return fail("Active WAV torn or incorrect accepted state");
+                stateB=std::move(saved);break;
+            }
+            if(stateB.empty())return fail("Active WAV never committed");
+            const double switchMs=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
+            for(unsigned i=0;i<64;++i){pump();if(!tick())return fail("Active WAV settle");}
+            if(handler.dirtyCount!=1||handler.badDirty)return fail("Active WAV closed-editor dirty notification");
+            double idle=0.;
+            for(unsigned i=0;i<24;++i){if(!tick())return fail("Active WAV idle");for(unsigned k=0;k<512;++k)idle+=double(l[k])*l[k]+double(r[k])*r[k];}
+            if(std::sqrt(idle/(2.*24.*512))>.001)return fail("Old held note leaked across active WAV switch");
+            if(!std::filesystem::remove(wavPath))return fail("Active WAV fixture delete");
+            // New bank B has swapped tones, WAV unity root 64 and
+            // an indefinite forward loop. Probe beyond the original
+            // sample duration while held, then release to silence.
+            auto loopTone=[&](){
+                double own[2]{},cross[2]{},energy[2]{},tail[2]{};
+                for(unsigned i=0;i<365;++i){
+                    if(!tick(i==0,false,64))return false;
+                    if(i<300)continue;
+                    for(unsigned c=0;c<2;++c){
+                        const auto& buf=c==0?l:r;
+                        const double f=c==0?735.:441.,other=c==0?441.:735.;
+                        double re=0.,im=0.,ore=0.,oim=0.;
+                        for(unsigned k=0;k<512;++k){
+                            const double v=buf[k],a=2*pi*f*k/44100.,b=2*pi*other*k/44100.;
+                            energy[c]+=v*v;re+=v*std::cos(a);im+=v*std::sin(a);ore+=v*std::cos(b);oim+=v*std::sin(b);
+                        }
+                        own[c]+=re*re+im*im;cross[c]+=ore*ore+oim*oim;
+                    }
+                }
+                for(unsigned i=0;i<160;++i){
+                    if(!tick(false,i==0,64))return false;
+                    if(i<112)continue;
+                    for(unsigned k=0;k<512;++k){tail[0]+=double(l[k])*l[k];tail[1]+=double(r[k])*r[k];}
+                }
+                bool pass=true;
+                for(unsigned c=0;c<2;++c){
+                    const double rms=std::sqrt(energy[c]/(65.*512.)),releaseRms=std::sqrt(tail[c]/(48.*512.));
+                    const double ratio=own[c]/std::max(cross[c],1.e-20);
+                    std::cout<<"WAV_LOOP_PCM CH="<<c<<" RMS="<<rms<<" RELEASE="<<releaseRms<<" RATIO="<<ratio<<"\n";
+                    pass=pass&&rms>.002&&ratio>8.&&releaseRms<.001&&releaseRms<rms*.1;
+                }
+                return pass;
+            };
+            if(!loopTone())return fail("WAV real imported loop or early release PCM");
+            auto recallExact=[&](std::vector<std::uint8_t> state){
+                S::MemoryStream input(state.data(),state.size()),output;
+                if(component->setState(&input)!=S::kResultOk||component->getState(&output)!=S::kResultOk||
+                   output.getSize()!=static_cast<S::TSize>(state.size())||
+                   std::memcmp(output.getData(),state.data(),state.size()))return false;
+                for(unsigned i=0;i<64;++i){pump();if(!tick())return false;}
+                return handler.dirtyCount==1&&!handler.badDirty;
+            };
+            if(!recallExact(stateA)||!measure(60)||!recallExact(stateB)||!loopTone())
+                return fail("WAV active A/B embedded recall after source deletion");
+            control->setComponentHandler(nullptr);control->release();
+            std::cout<<"REAL_VST3_WAV_ACTIVE_SWITCH_LOOP_SOURCE_DELETED_RECALL_PASS ms="<<switchMs<<" oldSaves="<<oldSaves<<"\n";
+        }
         if(processor->setProcessing(false)!=S::kResultOk||component->setActive(false)!=S::kResultOk||
            component->terminate()!=S::kResultOk)return fail("WAV PCM teardown");
         processor->release();component->release();factory->release();

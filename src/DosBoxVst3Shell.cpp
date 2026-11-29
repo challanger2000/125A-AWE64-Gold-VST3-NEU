@@ -154,6 +154,25 @@ bool DosBoxVst3Shell::queueEditorBank(std::string path) {
     // The file dialog is on the GUI thread; everything after the selection
     // (disk read, validation, staging, DOS startup and old-runtime retirement)
     // is done by the component-owned non-realtime worker.
+    // The timer is owned by the controller, not an editor view. A view
+    // can close before the worker commits. Only the UI thread notifies
+    // the host, including when there is no attached editor.
+    try{
+        if(!bankNotifyTimer_){
+            bankNotifyTimer_=VSTGUI::owned(new VSTGUI::CVSTGUITimer(
+                [this](VSTGUI::CVSTGUITimer* timer){
+                    // Take the completion status before reading accepted
+                    // state, so a publish between those two operations
+                    // cannot strand an undispatched dirty notification.
+                    addRef();
+                    if(editorBankLoad_.status()!=guest::AsyncBankLoad::Status::Loading)
+                        timer->stop();
+                    try{(void)refreshBrowserCatalog();}catch(...){}
+                    release();
+                },30,false));
+        }
+        if(!bankNotifyTimer_->start())return false;
+    }catch(...){return false;}
     return editorBankLoad_.start([this,path=std::move(path)](const std::atomic<bool>& cancel){
         auto ext=std::filesystem::u8path(path).extension().u8string();
         for(auto& c:ext)if(c>=u8'A'&&c<=u8'Z')c=static_cast<char8_t>(c+32);
@@ -167,7 +186,11 @@ bool DosBoxVst3Shell::queueEditorBank(std::string path) {
         return requestSoundFont(path,-1,nullptr,nullptr,&cancel);
     });
 }
+void DosBoxVst3Shell::stopBankNotifyTimer() noexcept {
+    if(bankNotifyTimer_){bankNotifyTimer_->stop();bankNotifyTimer_=nullptr;}
+}
 tresult PLUGIN_API DosBoxVst3Shell::terminate() {
+    stopBankNotifyTimer();
     editorBankLoad_.cancelAndJoin();
     return SingleComponentEffect::terminate();
 }
@@ -990,7 +1013,11 @@ tresult PLUGIN_API DosBoxVst3Shell::setState(IBStream* stream) {
     }
     const RecallControls recall{volume,effects,sends,controls};
     editorBankLoad_.cancelAndJoin();
-    return requestSoundFont(selected,image[6],image[4]>=6?&expected:nullptr,&recall,nullptr,embedded)?kResultOk:kResultFalse;
+    if(!requestSoundFont(selected,image[6],image[4]>=6?&expected:nullptr,&recall,nullptr,embedded))return kResultFalse;
+    // Loading a host project is not a new edit, even for an identical
+    // bank that took the early sameSelection branch.
+    {std::lock_guard<std::mutex> lock(selectionMutex_);bankDirtyPending_=false;}
+    return kResultOk;
 }
 tresult PLUGIN_API DosBoxVst3Shell::setComponentState(IBStream* stream) {
     return setState(stream);

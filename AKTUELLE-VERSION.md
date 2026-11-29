@@ -1,5 +1,9 @@
 # AKTUELLE VERSION – verbindlicher Stand
 
+## 29.11.2026 — WAV completion candidate (NOT VERIFIED)
+
+Actual old candidate modal in Wine PASS; original stereo PCM and legacy SF2 regression PASS. Source-confirmed notification gap if editor closes before async load commits; controller UI timer correction and expanded active WAV/loop/recall tests added. Native module/validator and private playback retest pending. No Final 1.0 or engine changes. See docs/WAV-IMPORT-1.1.md.
+
 ## 29.11.2026 — WAV import integration candidate (NOT VERIFIED)
 
 Portable converter optimized + ASan/UBSan PASS run 46297163052. SF2/WAV dialog and embedded v7 state candidate integrated; native synthetic state test includes fresh restore without source, tamper/truncation/oversize rollback and legacy v6 compatibility. Real guest playback, host dirty timing and Studio Pro NOT RUN. Frozen Final 1.0.0 untouched. See docs/WAV-IMPORT-1.1.md.

@@ -1,8 +1,5 @@
 name: WAV button and loader gate on exact native module
 on:
-  push:
-    branches: ['develop/v1.1-wav-import']
-    paths: ['tests/WindowsVst3HostPcmSmoke.cpp','.github/workflows/wav-picker-retry.yml']
   workflow_dispatch:
 permissions:
   contents: read
