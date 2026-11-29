@@ -3,6 +3,11 @@
 #include "HostDemandSession.hpp"
 #include "HostRateConverter.hpp"
 #include "DosBoxHostAdapter.hpp"
+#include "IsaAudition.hpp"
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
 #include <memory>
 #include <vector>
 #include <cstdio>
@@ -24,6 +29,7 @@ struct DosBoxRuntimeHost {
     rt::RealtimeQueues queue;DosBoxHostAdapter adapter{queue,nullptr,true};bool boot=true,dead=false,forceShort=false,allowOffline=true;bool lastOffline=false;
     std::uint64_t submitted=0,published=0,horizon=0;unsigned before=0,after=0,requests=0;
     bool ready(std::size_t)const{return boot;}bool finished()const{return dead;}
+    bool startupTimedOut()const{return false;}
     bool submitTimed(rt::MidiBlockBatch& b,const rt::MidiTimeline& t) noexcept{++submitted;return b.submit(t,queue);}
     bool publishDemand(std::uint64_t n) noexcept{published=submitted;horizon=n;return adapter.publishDemand(n);}
     auto midiRecoveryEpoch()const noexcept{return queue.midiRecoveryEpoch();}void requestMidiRecovery()noexcept{++requests;queue.requestMidiRecovery();}
@@ -36,7 +42,9 @@ namespace awe64 {
 struct Catalog {const void* Find(unsigned bank,std::uint8_t p)const noexcept{return bank==0&&(p==0||p==17)?this:nullptr;}};
 class DosBoxVst3Shell {public:
     rt::HostDemandSession hostDemand_;rt::HostRateConverter rateConverter_;Catalog startedCatalog_;
-    std::atomic<bool> timedProcessing_{true},demandActive_{true};std::atomic<int> guestStatus_{0};
+    std::atomic<bool> timedProcessing_{true},demandActive_{true},audioOutputActive_{true},legacyProcessing_{true};
+    std::shared_ptr<rt::LegacyCaptureGate> captureGate_=std::make_shared<rt::LegacyCaptureGate>();
+    rt::IsaAudition isaAudition_{};std::atomic<int> guestStatus_{0};
     std::atomic<std::uint8_t> program_{0},reverbType_{4},chorusType_{2},reverbSend_{0},chorusSend_{0};
     std::array<std::atomic<std::uint8_t>,10> voiceControls_{};std::atomic<float> master_{1.f};
     tresult setProcessing(TBool);
@@ -47,6 +55,12 @@ class DosBoxVst3Shell {public:
 }
 #define CHECK(x) do{if(!(x)){std::fprintf(stderr,"FAIL %d %s\n",__LINE__,#x);return 1;}}while(false)
 int main(){using namespace awe64;using namespace awe64::integration;
+    // Prevent stale source fragments from silently masquerading as current code.
+    auto read=[](const std::filesystem::path& p){std::ifstream f(p);return std::string(std::istreambuf_iterator<char>(f),{});};
+    const auto testDir=std::filesystem::path(__FILE__).parent_path();
+    const auto source=read(testDir.parent_path()/"src/DosBoxVst3Shell.cpp");
+    const auto timed=read(testDir/"ProcessTimed.inc"),processing=read(testDir/"SetProcessing.inc");
+    CHECK(!timed.empty()&&!processing.empty()&&source.find(timed)!=std::string::npos&&source.find(processing)!=std::string::npos);
     auto shell=std::make_unique<DosBoxVst3Shell>();auto e=std::make_unique<DosBoxRuntimeHost>();
     CHECK(shell->hostDemand_.configure(44100,128));CHECK(shell->hostDemand_.activate());CHECK(shell->rateConverter_.configure(44100));
     float l[128]{},r[128]{};float* channels[]={l,r};Output out{2,channels,0};ProcessData d{&out,1,128};
@@ -80,6 +94,17 @@ int main(){using namespace awe64;using namespace awe64::integration;
     CHECK(pending.status==0x90&&pending.data1==65&&pending.guestFrame==shell->hostDemand_.lead()+128+37);
     CHECK(!e->queue.popMidi(pending));
     d.inputEvents=nullptr;
+    // Inactive output must accept null pointers, preserve supplied sentinels
+    // and still consume the native audio stream and advance host time.
+    shell->audioOutputActive_=false;out.silenceFlags=2;
+    std::fill_n(l,128,.125f);std::fill_n(r,128,-.375f);
+    for(unsigned i=0;i<256;++i)CHECK(e->queue.pushAudio({.5f,-.5f}));
+    float* inactive[]={nullptr,nullptr};out.channelBuffers32=inactive;
+    CHECK(shell->processTimed(d,*e)==kResultOk&&shell->hostDemand_.position()==384);
+    out.channelBuffers32=channels;
+    CHECK(shell->processTimed(d,*e)==kResultOk&&shell->hostDemand_.position()==512);
+    CHECK(out.silenceFlags==2&&std::all_of(l,l+128,[](float x){return x==.125f;})&&std::all_of(r,r+128,[](float x){return x==-.375f;}));
+    CHECK(e->queue.snapshot().audioFrames==0);shell->audioOutputActive_=true;
     // Offline consumer can request a bounded wait; RT does not wait and
     // returns sticky error instead of consuming fake PCM on underrun.
     d.inputParameterChanges=nullptr;d.outputs=&out;d.numOutputs=1;d.numSamples=128;d.processMode=kOffline;

@@ -1,8 +1,9 @@
 tresult DosBoxVst3Shell::processTimed(ProcessData& data,integration::DosBoxRuntimeHost& engine) {
     // The lifecycle mutex is already owned by process(). Neither this
     // function nor HostDemandSession calls DOSBox or waits on the RT path.
+    const bool outputActive=audioOutputActive_.load(std::memory_order_acquire);
     auto silence=[&]() noexcept {
-        if(!data.outputs||data.numOutputs<1||!data.outputs[0].channelBuffers32)return;
+        if(!outputActive||!data.outputs||data.numOutputs<1||!data.outputs[0].channelBuffers32)return;
         auto& out=data.outputs[0];
         for(int32 ch=0;ch<out.numChannels;++ch)
             if(out.channelBuffers32[ch]&&data.numSamples>0)
@@ -11,7 +12,7 @@ tresult DosBoxVst3Shell::processTimed(ProcessData& data,integration::DosBoxRunti
     };
     auto fault=[&]() noexcept -> tresult {
         hostDemand_.fail();engine.requestMidiRecovery();
-        guestStatus_.store(-2,std::memory_order_release);silence();return kResultFalse;
+        guestStatus_.store(engine.startupTimedOut()?-3:-2,std::memory_order_release);silence();return kResultFalse;
     };
     if(hostDemand_.faulted()||engine.finished()||data.numSamples<0)return fault();
     if(!timedProcessing_.load(std::memory_order_acquire)) {
@@ -19,6 +20,7 @@ tresult DosBoxVst3Shell::processTimed(ProcessData& data,integration::DosBoxRunti
         if(data.numSamples>0){silence();return kResultFalse;}
     }
     if(!engine.ready(static_cast<std::size_t>(data.numSamples))) {
+        if(engine.finished())return fault();
         // Native boot proof is still a gate. Do not silently discard an
         // early MIDI event or claim a parameter change was accepted.
         silence();
@@ -27,7 +29,7 @@ tresult DosBoxVst3Shell::processTimed(ProcessData& data,integration::DosBoxRunti
         return kResultOk;
     }
     guestStatus_.store(2,std::memory_order_release);
-    if(data.numSamples>0&&(!data.outputs||data.numOutputs!=1||data.outputs[0].numChannels!=2||
+    if(outputActive&&data.numSamples>0&&(!data.outputs||data.numOutputs!=1||data.outputs[0].numChannels!=2||
        !data.outputs[0].channelBuffers32||!data.outputs[0].channelBuffers32[0]||!data.outputs[0].channelBuffers32[1]))
         return fault();
     if(!hostDemand_.begin(static_cast<unsigned>(data.numSamples)))return fault();
@@ -97,6 +99,14 @@ tresult DosBoxVst3Shell::processTimed(ProcessData& data,integration::DosBoxRunti
     // In realtime, fail closed rather than advancing an audio clock on
     // artificial samples. In offline mode a bounded non-RT wait is allowed.
     if(!engine.waitForAudio(need,data.processMode==kOffline))return fault();
+    if(!outputActive){
+        engine.measureQueueBeforeBlock();
+        const bool full=rateConverter_.discard(frames,[&](float* l,float* r,std::size_t n) noexcept {
+            return engine.readAudio(l,r,n);
+        });
+        engine.measureQueueAfterBlock();
+        return full&&!engine.finished()?kResultOk:fault();
+    }
     auto& out=data.outputs[0];auto* l=out.channelBuffers32[0];auto* r=out.channelBuffers32[1];
     engine.measureQueueBeforeBlock();
     bool full=true;
@@ -105,7 +115,7 @@ tresult DosBoxVst3Shell::processTimed(ProcessData& data,integration::DosBoxRunti
         rt::StereoFrame f{};if(engine.readAudio(&f.left,&f.right,1)!=1)full=false;return f;
     });
     engine.measureQueueAfterBlock();
-    if(!full)return fault();
+    if(!full||engine.finished())return fault();
     hostDemand_.applyMaster(l,r,prior.master);
     // Truthful silence flags for both channels.
     out.silenceFlags=0;
