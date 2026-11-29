@@ -1,8 +1,17 @@
 """Contract for the recovered P168 display layout; not a screenshot test."""
 from pathlib import Path
 import unittest
+import re
+import subprocess
 ROOT=Path(__file__).resolve().parents[1]
 class DisplayGeometry(unittest.TestCase):
+    def test_pinned_gui_blob_matches_checkout(self):
+        cmake=(ROOT/"CMakeLists.txt").read_text(encoding="utf-8")
+        pins=re.findall(r'AWE64_APPROVED_GUI_BLOB STREQUAL "([0-9a-f]{40})"',cmake)
+        actual=subprocess.check_output(
+            ["git","hash-object","gui/PresetBrowserView.cpp"],cwd=ROOT,text=True).strip()
+        self.assertEqual(pins,[actual],
+                         "GUI source and CMake pin must change together after review")
     def test_recovered_owner_coordinates(self):
         src=(ROOT/"gui/PresetBrowserView.cpp").read_text(encoding="utf-8")
         for marker in ('MakeLabel({370,96,570,112},"EMU8000 / AWE64 GOLD"',

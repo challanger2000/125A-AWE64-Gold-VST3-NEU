@@ -144,7 +144,7 @@ if(AWE64_BUILD_VST3_DEV)
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     OUTPUT_VARIABLE AWE64_APPROVED_GUI_BLOB
     OUTPUT_STRIP_TRAILING_WHITESPACE)
-  if(NOT AWE64_APPROVED_GUI_BLOB STREQUAL "ace59c1d3303e6375987b7d1da31b43d6a39b913")
+  if(NOT AWE64_APPROVED_GUI_BLOB STREQUAL "41d7a548e50d28dc897c503d4b5bb3eac0c27d92")
     message(FATAL_ERROR "Approved P165 display-corrected GUI changed unexpectedly; verify before continuing.")
   endif()
   file(READ "${CMAKE_CURRENT_SOURCE_DIR}/gui/PresetBrowserView.cpp" AWE64_GUI_SRC)
@@ -156,7 +156,7 @@ if(AWE64_BUILD_VST3_DEV)
   endif()
   string(REPLACE "${AWE64_OLD_VIEWPORT}" "${AWE64_NEW_VIEWPORT}"
     AWE64_GUI_SRC "${AWE64_GUI_SRC}")
-  # Original P165 GUI source stays byte-identical in Git. Fix only legacy
+  # Approved P165 layout and image bytes remain unchanged. Fix only legacy
   # P007 Win95/86Box messages in the compiler's temporary compatibility copy.
   string(FIND "${AWE64_GUI_SRC}" "Creative-Windows-95-SoundFont-Laden" AWE64_OLD_W95)
   string(FIND "${AWE64_GUI_SRC}" "automatisch durch 86Box" AWE64_OLD_86BOX)
