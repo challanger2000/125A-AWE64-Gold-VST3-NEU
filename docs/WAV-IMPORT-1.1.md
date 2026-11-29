@@ -28,3 +28,20 @@ Native state run 46300423562 on 92b5710 SUCCESS: actual Windows component synthe
 Run 46301470081: native module compilation, existing synthetic bank-state tests and test-host build PASS. Real native GUI picker step timed out after 120 seconds following successful editor attach (1000x708); no GUI-import or playback evidence. Artifact 15325818695, ZIP SHA256 9d50a014d9b78cbd1361810f4cdeb9caf0a1c37daf6f3f6da0c1ab62dfea8cc7, available without original assets. Test driver had treated posted IDOK as completion, without monitoring the modal return or bounding cleanup. Actual reason the dialog did not return is unverified. Corrected test-only driver verifies filename edit contents, keeps watching until actual modal return, logs submission, cancels remaining test-process dialogs and has external 35s watchdog. Retry compiles host only and reuses pinned exact already-built module; no production or engine changes. Native GUI and real playback still NOT RUN/PASS until evidence.
 
 Run 46302645458: pinned original module retrieval/hash and test-host compilation PASS; actual Windows modal dialog failed to complete after 3 verified filename submissions and bounded watchdog cancellation. No GUI-derived state, import, or PCM evidence from that run. No further speculative modal retries. Next test substitutes only GetOpenFileNameW in the loaded exact product's import table within the disposable test host, checks real filter and cancel/accept, then exercises the actual button, worker, PCM data, source-deletion and native state recall. This is explicitly NOT actual OS dialog interaction, which remains a separate Studio Pro/manual gate. Product module remains byte-identical; no plugin or engine rebuild. Original guest playback remains NOT VERIFIED.
+
+## 29 November — actual imported WAV through original guest
+
+Native run [46305133919](https://github.com/challanger2000/125A-AWE64-Gold-VST3-NEU/actions/runs/46305133919) SUCCESS; actual loaded VST3 button with controlled GetOpenFileNameW return, filter and cancel/accept, exact stereo sample and header oracle, delete fixture and fresh-component byte-exact recall. Real modal OS interaction remains NOT VERIFIED. Artifact 15327153171 SHA256 9ba86eeec19416d3ddad39d93db592e78c77f9fce702bdfbf7014bc38ad0907e verified locally. Product 0bf9d7c2a9d4002ca531da2b1f58a58a138612ca module SHA256 3bf415c15a45cc9a93029dafa8bbd2b2ba8c41c8836fca0a776462229f1ec096; host ce4615327c6fd7c09df3fb0853438bc92b7acd20. Actual native GUI-derived v7 state SHA256 5b0e3ee8fba3a8e3b44f12829895d0b759de6f693d31c314f9d05880dd949b6a. Private owner baseline ZIP verified 6308f3a239823f0071630765a1a696a0442bd46b029c7f7e4f4e3952387dc9d8; Engine verified 11353683854937df4690355b88fb85cfbac3395d1fc14a3021097909121a4ad4, five original runtime assets copied unchanged only into disposable local test directory.
+
+Actual local Wine 10.0, Xvfb, SDL dummy audio/video, AWE64_ORIGINAL_CREATIVE_ONLY=1 (OPL and PC speaker excluded), host 44100 Hz, 512 frames, --wav-play native-imported-state.bin. No original WAV available; actual original-guest restored PCM. Results:
+
+```
+WAV_PCM KEY=60 CH=0 RMS=0.039214 TAIL=0.00012207 CHANNEL_RATIO=117.812 TONE_FRACTION=1.00042
+WAV_PCM KEY=60 CH=1 RMS=0.0412418 TAIL=0.00012207 CHANNEL_RATIO=117.315 TONE_FRACTION=0.999985
+WAV_PCM KEY=72 CH=0 RMS=0.0425033 TAIL=0.00012207 CHANNEL_RATIO=1478.6 TONE_FRACTION=1.00023
+WAV_PCM KEY=72 CH=1 RMS=0.0487544 TAIL=0.00012207 CHANNEL_RATIO=1501.7 TONE_FRACTION=1.0001
+REAL_VST3_WAV_EMBEDDED_ORIGINAL_STEREO_PITCH_ONESHOT_PASS
+Exit 0
+```
+
+PASS in this exact local original guest scope: stereo separation, C4/octave pitches, held one-shot end and actual embedded playback. NOT VERIFIED: native Windows original guest/ASIO/Studio Pro, interactive OS picker, active WAV import and switching, loops/early note-off across formats, full validator/Test Lab on 1.1, dirty notification across editor close, high-rate SRC. No FULL AUDIT or release authorization. No Engine rebuild; stable Final 1.0 unchanged.
