@@ -23,11 +23,14 @@ ARG_CASES={
     'editconf':['-editconf'],
     'unknown-machine':['-set','dosbox machine=invalid'],
     'unsafe-mixer':['-set','mixer blocksize=999999'],
+    'dc-true':['-set','dc bias correction=true'],
+    'dc-trailing':['-set','dc bias correction=false '],
+    'dc-compound':['-set','dc bias correction=false; mixer blocksize=999999'],
     'option-as-command':['-c','-printconf'],
     'missing-command':['-c'],
     'no-noconfig':[],
 }
-MODES=('positive','missing','short','oversize','empty','duplicate','absent','directory','sdl-init','host-policy','config-isolation',*EMU_CASES,*ARG_CASES)
+MODES=('positive','dc-off','missing','short','oversize','empty','duplicate','absent','directory','sdl-init','host-policy','config-isolation',*EMU_CASES,*ARG_CASES)
 
 def child(dll_path,root,mode):
     faulthandler.enable()
@@ -120,7 +123,7 @@ def child(dll_path,root,mode):
             rc=invoke(values)
             print('AUDIT_ARG_ENTRY_REJECTION mode='+mode+' rc='+str(rc),flush=True)
             if rc!=ARG_REJECTED or trace.exists():return 1
-        elif mode not in ('positive','host-policy','config-isolation'):
+        elif mode not in ('positive','dc-off','host-policy','config-isolation'):
             # -test prevents a ROM download prompt if a regression ever
             # accidentally re-enters the upstream standalone fallback.
             invalid=root/'invalid.raw'
@@ -137,7 +140,12 @@ def child(dll_path,root,mode):
             rc=invoke(values)
             print('AUDIT_ROM_ENTRY_REJECTION mode='+mode+' rc='+str(rc),flush=True)
             if rc!=REJECTED or trace.exists():return 1
-        rc=invoke(args(rom))
+        valid=args(rom)
+        if mode=='dc-off' or mode.startswith('dc-'):
+            valid+=['-set','dc bias correction=false']
+        rc=invoke(valid)
+        if mode=='dc-off':
+            print('AUDIT_DC_OFF_ENTRY rc='+str(rc),flush=True)
         if mode=='config-isolation':
             unchanged=Path.cwd()==cwd and config.read_bytes()==poison
             print('AUDIT_CONFIG_ISOLATION_UNCHANGED='+str(int(unchanged)),flush=True)
@@ -174,7 +182,7 @@ def parent(dll):
                     'AWE64_EMBEDDED_ARG_PREFLIGHT_REJECTED' in line or
                     'AUDIT_SDL_INIT_' in line or 'AWE64_EMBEDDED_SDL_' in line or
                     'AUDIT_EMU_INIT_' in line or 'AWE64_EMBEDDED_EMU_' in line or
-                    'AUDIT_HOST_POLICY_' in line or 'AUDIT_CONFIG_ISOLATION_' in line):
+                    'AUDIT_HOST_POLICY_' in line or 'AUDIT_CONFIG_ISOLATION_' in line or 'AUDIT_DC_OFF_ENTRY' in line):
                     print(line,flush=True)
             ok=(p.returncode==0 and ('AUDIT_ROM_ENTRY_HOST_SURVIVED mode='+mode+' rc=0 writes=') in logs)
             if mode=='sdl-init':
@@ -196,6 +204,8 @@ def parent(dll):
                 ok=ok and logs.count('AUDIT_CONFIG_ISOLATION_UNCHANGED=1')==1
                 # Actual original AWEUTIL trace gate also required.
                 ok=ok and 'CONFIG: Loaded config file:' not in logs
+            elif mode=='dc-off':
+                ok=ok and logs.count('AUDIT_DC_OFF_ENTRY rc=0')==1
             elif mode!='positive':
                 ok=ok and ('AUDIT_ROM_ENTRY_REJECTION mode='+mode+' rc='+str(REJECTED)) in logs
                 ok=ok and logs.count('AWE64_EMBEDDED_ROM_PREFLIGHT_REJECTED')==1

@@ -796,6 +796,8 @@ static bool AWE64_ValidateEmbeddedArgs(int argc,char** argv) noexcept {
            std::strcmp(value,"sblaster awe32ram=28672")==0||
            std::strcmp(value,"midi mpu401=intelligent")==0||
            std::strcmp(value,"mixer rate=44100")==0||
+           // Exact synth-only option; no arbitrary mixer/config access.
+           std::strcmp(value,"dc bias correction=false")==0||
            std::strcmp(value,"speaker pcspeaker=false")==0||
            std::strcmp(value,"sblaster oplmode=none")==0||
            std::strcmp(value,"sdl waitonerror=false")==0)continue;
