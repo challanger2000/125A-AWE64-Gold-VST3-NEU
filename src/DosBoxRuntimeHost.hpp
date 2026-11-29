@@ -15,6 +15,7 @@
 #include <bcrypt.h>
 #include <process.h>
 #include "CreativeSysexRepair.hpp"
+#include "CreativeGeneratorCapacity.hpp"
 #include "ResidentBankMailbox.hpp"
 #include "ResidentStartupPolicy.hpp"
 #include "ResidentMidiState.hpp"
@@ -337,15 +338,18 @@ public:
         try {
             std::string guestBank="D:\\SYNTHGM.SF2";
             std::string guestProgram="Driver.exe";
-            // Original files remain untouched. Only the exact proven original
-            // Creative executable gets a disposable one-byte compatibility fix.
+            // Original files remain untouched. Apply both known compatibility
+            // repairs only to the exact authenticated private driver image.
             if(isUsableFile(guest,40197)) {
                 std::vector<std::uint8_t> image(40197);
                 std::ifstream input(guest,std::ios::binary);
                 if(!input.read(reinterpret_cast<char*>(image.data()),image.size())||
-                   !authenticDemo(image)||!awe64::guest::repairCreativeSysexCompare(image)||
+                   !authenticDemo(image)||
+                   !awe64::guest::expandCreativeGeneratorCapacity(image,false)||
+                   !awe64::guest::repairCreativeSysexCompare(image)||
                    !makeStagingDirectory()||
-                   !awe64::guest::writeExternalSf2(stagedDirectory_/"FXDEMO.EXE",image)) {
+                   !awe64::guest::writeExternalSf2(stagedDirectory_/"FXDEMO.EXE",image)||
+                   !sha256Matches(stagedDirectory_/"FXDEMO.EXE","c569f985fd01f1228f216f5d05d0ec3cd2a2085d3f4b1526c0b02cafb25093fe")) {
                     stop();return false;
                 }
                 guestProgram="D:\\FXDEMO.EXE";
@@ -383,15 +387,20 @@ public:
                 }
             }
             if(residentMode_){
-                // Privately supplied, exact tested bytes only. Both fixed
-                // DOS slot names exist before mounting the staging drive.
+                // Authenticate the original resident and the corrected
+                // disposable image. Never replace the installed original.
                 const auto resident=stagedDirectory_/"RESIDENT.EXE";
                 const auto extender=stagedDirectory_/"DOS4GW.EXE";
-                std::vector<std::uint8_t> initial;
+                const auto originalResident=privateDir/"Resident.exe";
+                std::vector<std::uint8_t> image(74708),initial;
+                std::ifstream input(originalResident,std::ios::binary);
                 if(!authenticGuest_||
-                   !CopyFileW((privateDir/"Resident.exe").c_str(),resident.c_str(),TRUE)||
+                   !sha256Matches(originalResident,"fd0c30c0aa8c6651a5e08c715189bcd9966be713f60790159ef332a8060772f5")||
+                   !input.read(reinterpret_cast<char*>(image.data()),image.size())||
+                   !awe64::guest::expandCreativeGeneratorCapacity(image,true)||
+                   !awe64::guest::writeExternalSf2(resident,image)||
+                   !sha256Matches(resident,"b28e07cba8ac55d07c1906ca250aacfea25141ffb54a308a056171df72ca476b")||
                    !CopyFileW((privateDir/"DOS4GW.EXE").c_str(),extender.c_str(),TRUE)||
-                   !sha256Matches(resident,"fd0c30c0aa8c6651a5e08c715189bcd9966be713f60790159ef332a8060772f5")||
                    !sha256Matches(extender,"b8265123ac8a189637448618409ef3ecd2e9f3e1a47062c685a02240f688dec1")||
                    !guest::readDefaultBankSnapshot(stagedDirectory_/(externalBank.empty()?"SYNTHGM.SF2":"BANK.SF2"),initial)||
                    !guest::writeExternalSf2(stagedDirectory_/"BANKA.SF2",initial)||
