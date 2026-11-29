@@ -1,0 +1,94 @@
+name: V1.1 adversarial exact-module host contracts
+on:
+  push:
+    branches: ['develop/v1.1-wav-import']
+    paths: ['.github/workflows/v11-adversarial-audit.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  exact-module-audit:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: AWE64-WAV-probe-23470492fb597cdbdfbd68439039d75d3f352067
+          run-id: 46313472728
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Pin the exact previously built binary
+        shell: pwsh
+        run: |
+          $bin='candidate/125A AWE64 Gold.vst3/Contents/x86_64-win/125A AWE64 Gold.vst3'
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $bin).Hash.ToLower() -ne '6ab928fb797e9c301fbc208a5888311bd7cfb4d91dc61183659f30e22aa20f49') {throw 'Exact module hash mismatch'}
+          if ((Get-Content candidate/BUILD-COMMIT.txt -Raw).Trim() -ne '23470492fb597cdbdfbd68439039d75d3f352067') {throw 'Product commit mismatch'}
+          if ((Get-FileHash -Algorithm SHA256 candidate/native-imported-state.bin).Hash.ToLower() -ne '5b0e3ee8fba3a8e3b44f12829895d0b759de6f693d31c314f9d05880dd949b6a') {throw 'Exact WAV state mismatch'}
+      - name: Build ONLY the native audit host and synthetic ABI fixture
+        shell: pwsh
+        run: |
+          git clone --depth 1 --branch v3.7.12_build_20 --recurse-submodules --shallow-submodules https://github.com/steinbergmedia/vst3sdk.git "$env:RUNNER_TEMP\vst3sdk"
+          if ($LASTEXITCODE -ne 0) {throw 'SDK checkout'}
+          Add-Content CMakeLists.txt 'include(tests/adversarial-v11-targets.cmake)'
+          cmake -S . -B build-isa -G "Visual Studio 17 2022" -A x64 -DAWE64_BUILD_VST3_DEV=ON -DAWE64_VST3SDK="$env:RUNNER_TEMP\vst3sdk" -DBUILD_TESTING=OFF
+          if ($LASTEXITCODE -ne 0) {throw 'configure'}
+          cmake --build build-isa --config Release --target awe64_adversarial_v11 awe64_isa_synthetic_engine --parallel 2
+          if ($LASTEXITCODE -ne 0) {throw 'audit tool compile'}
+      - name: Native prefetch preview and inactive output contracts
+        shell: pwsh
+        run: |
+          $bundle=(Resolve-Path 'candidate/125A AWE64 Gold.vst3').Path
+          $bin=Join-Path $bundle 'Contents/x86_64-win/125A AWE64 Gold.vst3'
+          $engine=Get-ChildItem build-isa -Recurse -Filter Engine.dll -File | Select-Object -First 1
+          if (!$engine) {throw 'Missing test shim'}
+          Copy-Item $engine.FullName (Join-Path $bundle 'Contents/x86_64-win/Engine.dll')
+          python tests/MakeSyntheticDemoExe.py --bundle $bundle
+          if ($LASTEXITCODE -ne 0) {throw 'synthetic-only fixture staging'}
+          $exe=Get-ChildItem build-isa -Recurse -Filter awe64_adversarial_v11.exe -File | Select-Object -First 1
+          if (!$exe) {throw 'Missing audit host'}
+          New-Item -ItemType Directory -Path evidence | Out-Null
+          $env:AWE64_ISA_AUDIT_DIR=(Resolve-Path evidence).Path
+          $env:AWE64_TEST_PERFORMANCE='1'
+          Copy-Item $exe.FullName evidence
+          Copy-Item candidate/native-imported-state.bin evidence
+          & $exe.FullName $bin $env:AWE64_ISA_AUDIT_DIR (Resolve-Path candidate/native-imported-state.bin).Path 2>&1 | Tee-Object evidence/native-audit.log
+          if ($LASTEXITCODE -ne 0) {throw 'V1.1 host contract failure (see explicit observations)'}
+          if (!(Select-String -Quiet -SimpleMatch 'AUDIT_A31_A32_EXECUTED failures=0' evidence/native-audit.log)) {throw 'Missing completed host contract evidence'}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: AWE64-V11-adversarial-host-evidence
+          path: evidence
+          if-no-files-found: warn
+          retention-days: 7
+
+  portable-exact-source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 23470492fb597cdbdfbd68439039d75d3f352067
+      - name: Export pinned source snapshot for local review
+        run: |
+          git archive --format=zip --output=exact-v11-source.zip HEAD
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AWE64-v11-exact-source
+          path: exact-v11-source.zip
+          retention-days: 7
+      - name: Run existing exact-source portable suite
+        run: |
+          set -o pipefail
+          cmake -S . -B portable -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build portable --parallel 2
+          ctest --test-dir portable --output-on-failure | tee portable-tests.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: AWE64-v11-portable-evidence
+          path: portable-tests.log
+          if-no-files-found: warn
+          retention-days: 7
