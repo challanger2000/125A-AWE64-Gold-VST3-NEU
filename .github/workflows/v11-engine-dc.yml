@@ -1,0 +1,97 @@
+name: V1.1 open-source engine DC argument repair
+on:
+  push:
+    branches: ['develop/v1.1-wav-import']
+    paths: ['.github/workflows/v11-engine-dc.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  source-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Pinned upstream and independent exact argument counterprobes
+        run: |
+          set -euo pipefail
+          test "$(git -C third_party/dosbox-x-AWE32 rev-parse HEAD)" = '81d0fde73917b57a1716e610dec2605c36def555'
+          python tests/test_embedded_dc_arg.py
+          python -m unittest discover -s tests -p test_dosbox_runtime_patch.py -v
+          python integration/patch_dosbox_runtime.py third_party/dosbox-x-AWE32
+          grep -F 'std::strcmp(value,"dc bias correction=false")==0' third_party/dosbox-x-AWE32/src/gui/sdlmain.cpp
+  original-engine:
+    needs: source-gate
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: microsoft/setup-msbuild@v2
+      - name: Patch pinned open-source runtime, not VST3
+        shell: pwsh
+        run: |
+          $sha=(git -C third_party/dosbox-x-AWE32 rev-parse HEAD).Trim()
+          if ($sha -ne '81d0fde73917b57a1716e610dec2605c36def555') { throw 'Unexpected upstream SHA' }
+          python integration/patch_dosbox_runtime.py third_party/dosbox-x-AWE32
+          if ($LASTEXITCODE -ne 0) { throw 'Source patch failed' }
+      - name: Restore open-source engine cache
+        uses: actions/cache/restore@v4
+        id: engine-cache
+        with:
+          path: third_party/dosbox-x-AWE32/bin/x64/Release SDL2/AWE64DOSBoxRuntime.dll
+          key: awe64-original-sdl2-msvc-2022-81d0fde-${{ hashFiles('integration/patch_dosbox_runtime.py','research/p165-control-port/VoiceOverlay.hpp') }}
+      - name: Compile only the original runtime DLL
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        working-directory: third_party/dosbox-x-AWE32
+        run: |
+          msbuild vs/dosbox-x.sln -t:dosbox-x:Rebuild '-p:Configuration=Release SDL2' -p:Platform=x64 -p:PostBuildEventUseInBuild=false -m:4
+          if ($LASTEXITCODE -ne 0) { throw 'Engine compile failed' }
+          if (!(Test-Path 'bin/x64/Release SDL2/AWE64DOSBoxRuntime.dll')) { throw 'Missing original runtime DLL' }
+      - uses: actions/cache/save@v4
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        with:
+          path: third_party/dosbox-x-AWE32/bin/x64/Release SDL2/AWE64DOSBoxRuntime.dll
+          key: awe64-original-sdl2-msvc-2022-81d0fde-${{ hashFiles('integration/patch_dosbox_runtime.py','research/p165-control-port/VoiceOverlay.hpp') }}
+      - name: Native entry rejection, exact DC option, recovery and original hardware smoke
+        shell: pwsh
+        run: |
+          $dll=(Resolve-Path 'third_party/dosbox-x-AWE32/bin/x64/Release SDL2/AWE64DOSBoxRuntime.dll').Path
+          python tools/audit_dosbox_fatal.py $dll
+          if ($LASTEXITCODE -ne 0) { throw 'Original DLL preflight or recovery failed' }
+          python tests/WindowsDosBoxGuestSmoke.py --parent $dll
+          if ($LASTEXITCODE -ne 0) { throw 'Original DOS bootstrap failed' }
+          python tests/WindowsDosBoxGuestSmoke.py --stop-parent $dll
+          if ($LASTEXITCODE -ne 0) { throw 'Original DOS stop/join failed' }
+          python tests/WindowsMpuGuestSmoke.py --parent $dll
+          if ($LASTEXITCODE -ne 0) { throw 'Original MPU path failed' }
+          python tests/WindowsSpeakerPcmSmoke.py --parent $dll
+          if ($LASTEXITCODE -ne 0) { throw 'Original PCM path failed' }
+          python tests/WindowsDualRuntimeSmoke.py --parent $dll
+          if ($LASTEXITCODE -ne 0) { throw 'Original independent runtime lifecycle failed' }
+      - name: Stage open-source engine only with corresponding-source provenance
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path engine-evidence | Out-Null
+          Copy-Item -LiteralPath 'third_party/dosbox-x-AWE32/bin/x64/Release SDL2/AWE64DOSBoxRuntime.dll' -Destination engine-evidence/Engine.dll
+          Copy-Item -LiteralPath 'third_party/dosbox-x-AWE32/COPYING' -Destination engine-evidence/COPYING.txt
+          Copy-Item -LiteralPath 'integration/patch_dosbox_runtime.py' -Destination engine-evidence/patch_dosbox_runtime.py
+          Copy-Item -LiteralPath 'research/p165-control-port/VoiceOverlay.hpp' -Destination engine-evidence/VoiceOverlay.hpp
+          Set-Content engine-evidence/BUILD-COMMIT.txt $env:GITHUB_SHA
+          Set-Content engine-evidence/UPSTREAM-COMMIT.txt '81d0fde73917b57a1716e610dec2605c36def555'
+          Set-Content engine-evidence/SOURCE.txt "GPL runtime source: https://github.com/turican0/dosbox-x-AWE32/tree/81d0fde73917b57a1716e610dec2605c36def555 ; exact integration source: https://github.com/${{ github.repository }}/tree/$env:GITHUB_SHA ; apply integration/patch_dosbox_runtime.py to the pinned source. Build via the workflow at that commit."
+          $h=(Get-FileHash -Algorithm SHA256 engine-evidence/Engine.dll).Hash.ToLowerInvariant()
+          Set-Content engine-evidence/SHA256SUMS.txt "$h  Engine.dll"
+          Write-Host "ENGINE_SHA256=$h"
+      # Only GPL runtime component, never the VST3, ROM, SF2 or Creative files.
+      # Test artifact, no release publication.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AWE64-v11-open-source-engine-${{ github.sha }}
+          path: engine-evidence
+          if-no-files-found: error
+          retention-days: 7
