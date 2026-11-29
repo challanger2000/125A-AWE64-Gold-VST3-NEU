@@ -2,7 +2,7 @@
 add_executable(awe64_isa_gui_audit tests/WindowsIsaGuiAudit.cpp
   "${AWE64_VST3SDK}/public.sdk/source/common/memorystream.cpp")
 target_include_directories(awe64_isa_gui_audit PRIVATE "${AWE64_VST3SDK}")
-target_link_libraries(awe64_isa_gui_audit PRIVATE sdk sdk_hosting base user32 ole32 advapi32 gdi32)
+target_link_libraries(awe64_isa_gui_audit PRIVATE sdk sdk_hosting base user32 ole32 advapi32 gdi32 winmm)
 target_compile_features(awe64_isa_gui_audit PRIVATE cxx_std_20)
 add_library(awe64_isa_synthetic_engine SHARED tests/IsaSyntheticEngine.cpp)
 target_include_directories(awe64_isa_synthetic_engine PRIVATE integration)

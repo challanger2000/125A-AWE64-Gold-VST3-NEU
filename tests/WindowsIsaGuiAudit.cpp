@@ -3,6 +3,7 @@
 #define main unused_legacy_probe_main
 #include "WindowsVst3HostPcmSmoke.cpp"
 #undef main
+#include <mmsystem.h>
 
 struct Bmp {
     std::vector<std::uint8_t> b;
@@ -33,6 +34,8 @@ static std::pair<double,double> region(const Bmp& a,const Bmp& b,
 
 int main(int argc,char** argv){
     std::cout<<std::unitbuf;
+    struct TimerResolution {MMRESULT status=timeBeginPeriod(1);~TimerResolution(){if(status==TIMERR_NOERROR)timeEndPeriod(1);}} timer;
+    if(timer.status!=TIMERR_NOERROR)return fail("Host 1ms clock unavailable");
     if(argc!=4&&argc!=5)return fail("usage: audit module.vst3 output-directory state-v7.bin [--original]");
     const bool original=argc==5&&std::strcmp(argv[4],"--original")==0;
     if(argc==5&&!original)return fail("Invalid audit mode");
@@ -98,7 +101,9 @@ int main(int argc,char** argv){
         l.fill(0);r.fill(0);
         if(processor->process(data)!=S::kResultOk)return false;
         for(unsigned i=0;i<512;++i)if(!std::isfinite(l[i])||!std::isfinite(r[i]))return false;
-        next=std::max(next,Clock::now()-std::chrono::milliseconds(2));
+        // Use the same fixed deadline as the synthetic producer; do not
+        // accumulate 15.6ms Windows timer overshoot as a tempo error.
+        if(next<Clock::now()-std::chrono::milliseconds(100))next=Clock::now();
         next+=std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(512./44100.));
         std::this_thread::sleep_until(next);return true;
     };
@@ -179,10 +184,34 @@ int main(int argc,char** argv){
         return fail("Dim pixel/unchanged LCD/contact/reopen/reset oracle");
     if(handler.invalid||handler.dirtyCount||handler.badDirty)return fail("GUI-only dim sent host edit/dirty");
     std::cout<<"PCB_DIM_NATIVE_PIXELS_REOPEN_RESET_PASS\n";
+    // The single-threaded host deliberately stopped calling process during
+    // synchronous screenshot captures. Reset the paused capture epoch, as
+    // a real host does, instead of measuring an artificial FIFO of stale
+    // PCM. Keep the product module and all pitch/level thresholds unchanged.
+    if(processor->setProcessing(false)!=S::kResultOk)return fail("Pause after visual tests");
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    if(processor->setProcessing(true)!=S::kResultOk)return fail("Resume after visual tests");
+    next=Clock::now();
+    if(!settle(64))return fail("Resume priming");
     // No MIDI sent by clicking outside the four contact zones.
     click(510,680);
     if(!settle(12))return fail("Outside click");
     constexpr double pi=3.14159265358979323846;
+    // Mandatory actual host note positive control before ISA; if silent,
+    // classify the fixture/transport as unqualified, not an ISA failure.
+    if(!tick(true,false,60))return fail("Host note positive control");
+    double controlEnergy[2]{};
+    for(unsigned i=0;i<48;++i){
+        if(!tick())return fail("Host positive callback");
+        if(i>=12&&i<40)for(unsigned k=0;k<512;++k){
+            controlEnergy[0]+=double(l[k])*l[k];controlEnergy[1]+=double(r[k])*r[k];
+        }
+    }
+    const auto leftRms=std::sqrt(controlEnergy[0]/(28.*512.));
+    const auto rightRms=std::sqrt(controlEnergy[1]/(28.*512.));
+    std::cout<<"HOST_NOTE_POSITIVE_CONTROL RMS_L="<<leftRms<<" RMS_R="<<rightRms<<"\n";
+    if(leftRms<.002||rightRms<.002)return fail("Host note positive control silent; fixture or transport not qualified");
+    if(!tick(false,true,60)||!settle(120))return fail("Host positive release");
     const std::array<int,4> xs{245,390,630,760};
     for(unsigned note=0;note<4;++note){
         click(xs[note],684);
@@ -254,6 +283,7 @@ int main(int argc,char** argv){
         while(log>>s>>p>>v)if((s&0xf0u)==0x80u||(s&0xf0u)==0x90u)actual.push_back({s,p,v});
         std::vector<std::array<unsigned,3>> expected;
         auto pair=[&](unsigned key){expected.push_back({0x90,key,100});expected.push_back({0x80,key,0});};
+        pair(60); // independent host positive control
         for(auto key:{36u,48u,60u,72u})pair(key);
         pair(60);pair(60);pair(36);pair(72);pair(48);
         if(actual!=expected){

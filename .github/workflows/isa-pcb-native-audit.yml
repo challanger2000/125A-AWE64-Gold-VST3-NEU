@@ -50,6 +50,7 @@ jobs:
           if (!$exe) {throw 'Missing audit host'}
           New-Item -ItemType Directory -Path evidence | Out-Null
           $env:AWE64_ISA_AUDIT_DIR=(Resolve-Path evidence).Path
+          $env:AWE64_TEST_PERFORMANCE='1'
           Copy-Item $exe.FullName evidence
           Copy-Item candidate/native-imported-state.bin evidence
           & $exe.FullName $bin $env:AWE64_ISA_AUDIT_DIR (Resolve-Path candidate/native-imported-state.bin).Path 2>&1 | Tee-Object evidence/native-audit.log

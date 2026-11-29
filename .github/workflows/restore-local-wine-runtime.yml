@@ -1,0 +1,121 @@
+name: Restore local Wine 10 test environment (public Debian packages only)
+on:
+  push:
+    branches: ['develop/v1.1-wav-import']
+    paths: ['.github/workflows/restore-local-wine-runtime.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  public-wine-dependencies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Fetch signed official Debian 13 Wine packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/wine-debs" "$RUNNER_TEMP/wine-chunks"
+          docker run --rm -v "$RUNNER_TEMP/wine-debs:/out" debian:13-slim bash -euc '
+            apt-get update
+            apt-get install -y --download-only --no-install-recommends wine64=10.0~repack-6
+            cp /var/cache/apt/archives/*.deb /out/
+            cd /out
+            sha256sum *.deb > SHA256SUMS
+            dpkg-deb -f wine64_*.deb Package Version Architecture > WINE-VERSION.txt
+          '
+          tar -cf "$RUNNER_TEMP/debian-wine.tar" -C "$RUNNER_TEMP/wine-debs" .
+          split -b 24M -d -a 2 "$RUNNER_TEMP/debian-wine.tar" "$RUNNER_TEMP/wine-chunks/wine.part"
+          cd "$RUNNER_TEMP/wine-chunks"
+          sha256sum wine.part* > CHUNKS.sha256
+          ls -lh
+          test "$(find . -name 'wine.part*' | wc -l)" -le 12
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wine-runtime-index
+          path: ${{ runner.temp }}/wine-chunks/CHUNKS.sha256
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wine-runtime-part00
+          path: ${{ runner.temp }}/wine-chunks/wine.part00
+          compression-level: 0
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wine-runtime-part01
+          path: ${{ runner.temp }}/wine-chunks/wine.part01
+          compression-level: 0
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wine-runtime-part02
+          path: ${{ runner.temp }}/wine-chunks/wine.part02
+          compression-level: 0
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wine-runtime-part03
+          path: ${{ runner.temp }}/wine-chunks/wine.part03
+          compression-level: 0
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wine-runtime-part04
+          path: ${{ runner.temp }}/wine-chunks/wine.part04
+          compression-level: 0
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wine-runtime-part05
+          path: ${{ runner.temp }}/wine-chunks/wine.part05
+          compression-level: 0
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wine-runtime-part06
+          path: ${{ runner.temp }}/wine-chunks/wine.part06
+          compression-level: 0
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wine-runtime-part07
+          path: ${{ runner.temp }}/wine-chunks/wine.part07
+          compression-level: 0
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wine-runtime-part08
+          path: ${{ runner.temp }}/wine-chunks/wine.part08
+          compression-level: 0
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wine-runtime-part09
+          path: ${{ runner.temp }}/wine-chunks/wine.part09
+          compression-level: 0
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wine-runtime-part10
+          path: ${{ runner.temp }}/wine-chunks/wine.part10
+          compression-level: 0
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wine-runtime-part11
+          path: ${{ runner.temp }}/wine-chunks/wine.part11
+          compression-level: 0
+          if-no-files-found: ignore
+          retention-days: 7
