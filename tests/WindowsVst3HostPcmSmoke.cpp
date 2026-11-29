@@ -50,21 +50,65 @@
 struct WavPickerProbe {
     DWORD uiThread;
     std::wstring name;
-    std::atomic<bool> submitted{false};
+    std::atomic<bool> submitted{false}, returned{false};
+    HWND dialog=nullptr;
+    unsigned attempts=0;
+    bool cancelled=false;
+    static HWND findEdit(HWND w){
+        if(HWND edit=GetDlgItem(w,edt1)){
+            wchar_t cls[64]{};
+            if(GetClassNameW(edit,cls,64)&&!std::wcscmp(cls,L"Edit"))return edit;
+        }
+        // The Explorer-style dialog embeds the filename edit in cmb13.
+        if(HWND combo=GetDlgItem(w,cmb13)){
+            HWND child=FindWindowExW(combo,nullptr,L"ComboBox",nullptr);
+            if(child)combo=child;
+            if(HWND edit=FindWindowExW(combo,nullptr,L"Edit",nullptr))return edit;
+        }
+        return nullptr;
+    }
     static BOOL CALLBACK locate(HWND w,LPARAM p){
         auto& self=*reinterpret_cast<WavPickerProbe*>(p);
         wchar_t cls[64]{};
-        if(!GetClassNameW(w,cls,64)||std::wcscmp(cls,L"#32770")||!IsWindowVisible(w)||!GetDlgItem(w,IDOK))return TRUE;
+        if(!GetClassNameW(w,cls,64)||std::wcscmp(cls,L"#32770")||!GetDlgItem(w,IDOK))return TRUE;
+        // A service desktop may not report the dialog as visible. Do not
+        // discard it solely on that basis. Scope to the host UI thread.
+        HWND edit=findEdit(w);
+        if(!edit)return TRUE;
+        self.dialog=w;
         DWORD_PTR ignored=0;
-        if(!SendMessageTimeoutW(w,CDM_SETCONTROLTEXT,edt1,reinterpret_cast<LPARAM>(self.name.c_str()),SMTO_ABORTIFHUNG,1000,&ignored))return TRUE;
-        if(!PostMessageW(w,WM_COMMAND,MAKEWPARAM(IDOK,BN_CLICKED),reinterpret_cast<LPARAM>(GetDlgItem(w,IDOK))))return TRUE;
-        self.submitted.store(true);return FALSE;
+        if(!SendMessageTimeoutW(edit,WM_SETTEXT,0,reinterpret_cast<LPARAM>(self.name.c_str()),
+                                SMTO_ABORTIFHUNG,500,&ignored))return TRUE;
+        wchar_t actual[32768]{};
+        if(!SendMessageTimeoutW(edit,WM_GETTEXT,32768,reinterpret_cast<LPARAM>(actual),
+                                SMTO_ABORTIFHUNG,500,&ignored)||self.name!=actual)return TRUE;
+        if(!PostMessageW(w,WM_COMMAND,MAKEWPARAM(IDOK,BN_CLICKED),
+                         reinterpret_cast<LPARAM>(GetDlgItem(w,IDOK))))return TRUE;
+        ++self.attempts;self.submitted.store(true);
+        std::cout<<"WAV_PICKER_FILENAME_VERIFIED submit="<<self.attempts<<"\n";
+        return FALSE;
+    }
+    static BOOL CALLBACK closeDialog(HWND w,LPARAM){
+        wchar_t cls[64]{};
+        if(GetClassNameW(w,cls,64)&&!std::wcscmp(cls,L"#32770"))PostMessageW(w,WM_CLOSE,0,0);
+        return TRUE;
     }
     void run(){
-        const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(8);
-        while(!submitted.load()&&std::chrono::steady_clock::now()<until){
-            EnumThreadWindows(uiThread,locate,reinterpret_cast<LPARAM>(this));
-            if(!submitted.load())std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(12);
+        // Keep watching after submission: a posted IDOK is not proof that
+        // the picker has returned. Retry only while the same dialog exists.
+        while(!returned.load()&&std::chrono::steady_clock::now()<until){
+            if(!submitted.load()||(attempts<3&&IsWindow(dialog)))
+                EnumThreadWindows(uiThread,locate,reinterpret_cast<LPARAM>(this));
+            std::this_thread::sleep_for(std::chrono::milliseconds(submitted.load()?500:50));
+        }
+        if(!returned.load()){
+            cancelled=true;
+            std::cout<<"WAV_PICKER_WATCHDOG_CANCEL attempts="<<attempts<<"\n";
+            for(unsigned i=0;i<5&&!returned.load();++i){
+                EnumThreadWindows(uiThread,closeDialog,0);
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            }
         }
     }
 };
@@ -645,15 +689,17 @@ int main(int argc,char** argv) {
                    controller->setParamNormalized(1200,4./7.)!=S::kResultOk||
                    controller->setParamNormalized(1201,2./7.)!=S::kResultOk)return fail("WAV neutral effect settings");
                 WavPickerProbe dialog{GetCurrentThreadId(),path.wstring()};
-                ShowWindow(parent,SW_SHOWNORMAL);SetForegroundWindow(parent);
+                ShowWindow(parent,SW_SHOWNORMAL);SetActiveWindow(parent);SetForegroundWindow(parent);SetFocus(surface);
                 std::thread picker([&]{dialog.run();});
                 const LPARAM xy=MAKELPARAM(static_cast<WORD>(std::lround(940.*surfaceRect.right/1000.)),
                                           static_cast<WORD>(std::lround(253.*surfaceRect.bottom/708.)));
                 SendMessageW(surface,WM_MOUSEMOVE,0,xy);
                 SendMessageW(surface,WM_LBUTTONDOWN,MK_LBUTTON,xy);
                 SendMessageW(surface,WM_LBUTTONUP,0,xy);
+                dialog.returned.store(true);
                 picker.join();
-                if(!dialog.submitted.load())return fail("WAV real file dialog not submitted");
+                if(dialog.cancelled||!dialog.submitted.load())return fail("WAV picker automation did not complete (test infrastructure)");
+                std::cout<<"WAV_PICKER_RETURNED\n";
                 std::vector<std::uint8_t> saved;
                 const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(10);
                 while(std::chrono::steady_clock::now()<until){

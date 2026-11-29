@@ -6,8 +6,6 @@ on:
       - 'src/**'
       - 'gui/PresetCatalog.h'
       - 'tests/WindowsAuditBankState.cpp'
-      - 'tests/WindowsVst3HostPcmSmoke.cpp'
-      - '.github/workflows/wav-import-native-state.yml'
   workflow_dispatch:
 permissions:
   contents: read
