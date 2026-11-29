@@ -112,6 +112,91 @@ struct WavPickerProbe {
         }
     }
 };
+// Test-only substitution at the OS common-dialog return boundary of the
+// already compiled plugin. Actual mouse event, plugin file-picker callback,
+// UTF-8 conversion, asynchronous loader, SF2 generation and state are intact.
+// The actual Windows dialog interaction is NOT exercised in this mode.
+struct WavDialogBoundaryProbe {
+    static inline WavDialogBoundaryProbe* active=nullptr;
+    ULONG_PTR* slot=nullptr;
+    ULONG_PTR original=0;
+    std::wstring name;
+    unsigned calls=0;
+    bool accept=false, valid=true;
+    explicit WavDialogBoundaryProbe(std::wstring n):name(std::move(n)){}
+    static BOOL WINAPI choose(LPOPENFILENAMEW ofn){
+        auto& self=*active;
+        ++self.calls;
+        if(!ofn||ofn->lStructSize!=sizeof(OPENFILENAMEW)||!ofn->lpstrFile||
+           !ofn->lpstrFilter||ofn->nMaxFile<=self.name.size()||
+           (ofn->Flags&(OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST))!=(OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST)){
+            self.valid=false;return FALSE;
+        }
+        // Verify the actual compiled plugin offers both formats.
+        bool combined=false,wav=false,sf2=false;
+        const wchar_t* f=ofn->lpstrFilter;
+        for(unsigned i=0;i<8&&*f;++i){
+            const auto n=std::wcslen(f);
+            if(n>128){self.valid=false;return FALSE;}
+            if(!std::wcscmp(f,L"*.sf2;*.wav"))combined=true;
+            if(!std::wcscmp(f,L"*.wav"))wav=true;
+            if(!std::wcscmp(f,L"*.sf2"))sf2=true;
+            f+=n+1;
+        }
+        if(!combined||!wav||!sf2){self.valid=false;return FALSE;}
+        if(!self.accept)return FALSE;
+        std::copy(self.name.begin(),self.name.end(),ofn->lpstrFile);
+        ofn->lpstrFile[self.name.size()]=0;
+        return TRUE;
+    }
+    bool install(HMODULE module){
+        if(!module||active)return false;
+        const auto* base=reinterpret_cast<const unsigned char*>(module);
+        const auto* dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+        if(dos->e_magic!=IMAGE_DOS_SIGNATURE||dos->e_lfanew<=0||dos->e_lfanew>4096)return false;
+        const auto* nt=reinterpret_cast<const IMAGE_NT_HEADERS*>(base+dos->e_lfanew);
+        if(nt->Signature!=IMAGE_NT_SIGNATURE||nt->OptionalHeader.Magic!=IMAGE_NT_OPTIONAL_HDR_MAGIC||
+           nt->OptionalHeader.NumberOfRvaAndSizes<=IMAGE_DIRECTORY_ENTRY_IMPORT)return false;
+        const auto image=nt->OptionalHeader.SizeOfImage;
+        const auto dir=nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+        auto within=[image](DWORD p,std::size_t n){return p&&p<image&&n<=image-p;};
+        if(!within(dir.VirtualAddress,dir.Size))return false;
+        const auto* descriptors=reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base+dir.VirtualAddress);
+        for(std::size_t i=0;i<dir.Size/sizeof(IMAGE_IMPORT_DESCRIPTOR);++i){
+            const auto& d=descriptors[i];
+            if(!d.Name)break;
+            if(!within(d.Name,1)||!within(d.OriginalFirstThunk,sizeof(IMAGE_THUNK_DATA))||
+               !within(d.FirstThunk,sizeof(IMAGE_THUNK_DATA)))continue;
+            if(_stricmp(reinterpret_cast<const char*>(base+d.Name),"comdlg32.dll"))continue;
+            const auto* names=reinterpret_cast<const IMAGE_THUNK_DATA*>(base+d.OriginalFirstThunk);
+            auto* values=reinterpret_cast<IMAGE_THUNK_DATA*>(const_cast<unsigned char*>(base)+d.FirstThunk);
+            const auto count=std::min((image-d.OriginalFirstThunk)/sizeof(IMAGE_THUNK_DATA),
+                                      (image-d.FirstThunk)/sizeof(IMAGE_THUNK_DATA));
+            for(std::size_t j=0;j<count&&names[j].u1.AddressOfData;++j){
+                const auto rva=names[j].u1.AddressOfData;
+                if(IMAGE_SNAP_BY_ORDINAL(rva)||rva>0xffffffffu||!within(static_cast<DWORD>(rva),sizeof(IMAGE_IMPORT_BY_NAME)))continue;
+                const auto* n=reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(base+rva);
+                if(std::strcmp(reinterpret_cast<const char*>(n->Name),"GetOpenFileNameW"))continue;
+                auto* target=reinterpret_cast<ULONG_PTR*>(&values[j].u1.Function);
+                DWORD protection=0,ignored=0;
+                if(!VirtualProtect(target,sizeof(*target),PAGE_READWRITE,&protection))return false;
+                original=*target;slot=target;active=this;
+                *target=reinterpret_cast<ULONG_PTR>(&choose);
+                if(!VirtualProtect(target,sizeof(*target),protection,&ignored))return false;
+                return true;
+            }
+        }
+        return false;
+    }
+    bool restore(){
+        if(!slot)return true;
+        DWORD protection=0,ignored=0;
+        if(!VirtualProtect(slot,sizeof(*slot),PAGE_READWRITE,&protection))return false;
+        auto* restored=slot;
+        *restored=original;slot=nullptr;active=nullptr;
+        return VirtualProtect(restored,sizeof(*restored),protection,&ignored)!=0;
+    }
+};
 static std::uint32_t probe32(const std::vector<std::uint8_t>& b,std::size_t p){
     if(p+4>b.size())return 0xffffffffu;
     return std::uint32_t(b[p])|(std::uint32_t(b[p+1])<<8)|(std::uint32_t(b[p+2])<<16)|(std::uint32_t(b[p+3])<<24);
@@ -688,18 +773,38 @@ int main(int argc,char** argv) {
                 if(controller->setParamNormalized(1001,1.)!=S::kResultOk||
                    controller->setParamNormalized(1200,4./7.)!=S::kResultOk||
                    controller->setParamNormalized(1201,2./7.)!=S::kResultOk)return fail("WAV neutral effect settings");
-                WavPickerProbe dialog{GetCurrentThreadId(),path.wstring()};
+                const bool boundary=std::getenv("AWE64_TEST_WAV_DIALOG_BOUNDARY")!=nullptr;
                 ShowWindow(parent,SW_SHOWNORMAL);SetActiveWindow(parent);SetForegroundWindow(parent);SetFocus(surface);
-                std::thread picker([&]{dialog.run();});
                 const LPARAM xy=MAKELPARAM(static_cast<WORD>(std::lround(940.*surfaceRect.right/1000.)),
                                           static_cast<WORD>(std::lround(253.*surfaceRect.bottom/708.)));
-                SendMessageW(surface,WM_MOUSEMOVE,0,xy);
-                SendMessageW(surface,WM_LBUTTONDOWN,MK_LBUTTON,xy);
-                SendMessageW(surface,WM_LBUTTONUP,0,xy);
-                dialog.returned.store(true);
-                picker.join();
-                if(dialog.cancelled||!dialog.submitted.load())return fail("WAV picker automation did not complete (test infrastructure)");
-                std::cout<<"WAV_PICKER_RETURNED\n";
+                auto click=[&](){
+                    SendMessageW(surface,WM_MOUSEMOVE,0,xy);
+                    SendMessageW(surface,WM_LBUTTONDOWN,MK_LBUTTON,xy);
+                    SendMessageW(surface,WM_LBUTTONUP,0,xy);
+                };
+                if(boundary){
+                    WavDialogBoundaryProbe dialog(path.wstring());
+                    if(!dialog.install(module))return fail("Test-only OS dialog boundary installation failed");
+                    S::MemoryStream before,after;
+                    if(component->getState(&before)!=S::kResultOk)return fail("WAV cancel precondition");
+                    click();
+                    if(dialog.calls!=1||!dialog.valid||component->getState(&after)!=S::kResultOk||
+                       before.getSize()!=after.getSize()||std::memcmp(before.getData(),after.getData(),before.getSize()))
+                        return fail("WAV cancel or file-filter contract");
+                    dialog.accept=true;
+                    click();
+                    if(dialog.calls!=2||!dialog.valid||!dialog.restore())
+                        return fail("WAV accept boundary contract");
+                    std::cout<<"WAV_DIALOG_BOUNDARY_CANCEL_ACCEPT_PASS (actual OS modal interaction NOT tested)\n";
+                }else{
+                    WavPickerProbe dialog{GetCurrentThreadId(),path.wstring()};
+                    std::thread picker([&]{dialog.run();});
+                    click();
+                    dialog.returned.store(true);
+                    picker.join();
+                    if(dialog.cancelled||!dialog.submitted.load())return fail("WAV picker automation did not complete (test infrastructure)");
+                    std::cout<<"WAV_PICKER_RETURNED\n";
+                }
                 std::vector<std::uint8_t> saved;
                 const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(10);
                 while(std::chrono::steady_clock::now()<until){
@@ -731,7 +836,7 @@ int main(int argc,char** argv) {
                 if(component->terminate()!=S::kResultOk)return fail("WAV component terminate");
                 processor->release();component->release();factory->release();
                 if(!exitDll())return fail("WAV module shutdown");FreeLibrary(module);
-                std::cout<<"REAL_VST3_WAV_GUI_EXACT_STEREO_PCM_SOURCE_DELETED_RECALL_PASS\n";return 0;
+                std::cout<<(boundary?"REAL_VST3_WAV_BUTTON_DIALOG_BOUNDARY_EXACT_STEREO_PCM_SOURCE_DELETED_RECALL_PASS\n":"REAL_VST3_WAV_GUI_EXACT_STEREO_PCM_SOURCE_DELETED_RECALL_PASS\n");return 0;
             }
             const auto x=static_cast<WORD>(std::lround(884.*surfaceRect.right/1000.));
             const auto y=static_cast<WORD>(std::lround(586.*surfaceRect.bottom/708.));

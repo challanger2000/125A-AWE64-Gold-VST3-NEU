@@ -1,4 +1,4 @@
-name: WAV picker retry on exact already-built native module
+name: WAV button and loader gate on exact native module
 on:
   push:
     branches: ['develop/v1.1-wav-import']
@@ -40,7 +40,7 @@ jobs:
           if (!$exe) { throw 'No host binary' }
           Copy-Item -LiteralPath $exe -Destination wav-probe-stage -Force
           Set-Content wav-probe-stage/TEST-HOST-COMMIT.txt $env:GITHUB_SHA
-      - name: Real native WAV file picker and source-deleted recall
+      - name: Real native WAV button with controlled OS dialog return and source-deleted recall
         shell: pwsh
         timeout-minutes: 2
         run: |
@@ -50,6 +50,7 @@ jobs:
               w.setparams((2,2,44100,132300,'NONE','not compressed'))
               w.writeframes(b''.join(struct.pack('<hh',round(10000*math.sin(2*math.pi*441*n/44100)),round(10000*math.sin(2*math.pi*735*n/44100))) for n in range(132300)))
           '@ | Set-Content -Encoding utf8 "$env:RUNNER_TEMP\wav-fixture.py"
+          $env:AWE64_TEST_WAV_DIALOG_BOUNDARY='1'
           $env:AWE64_TEST_WAV_FILE=Join-Path $env:RUNNER_TEMP '125A Stereo Probe.wav'
           $env:AWE64_TEST_WAV_STATE_OUT=(Join-Path (Resolve-Path wav-probe-stage).Path 'native-imported-state.bin')
           python "$env:RUNNER_TEMP\wav-fixture.py" $env:AWE64_TEST_WAV_FILE
@@ -60,7 +61,8 @@ jobs:
           if (!$p.WaitForExit(35000)) { $p.Kill(); $p.WaitForExit(); Get-Content wav-probe-stage/picker.stdout.txt; Get-Content wav-probe-stage/picker.stderr.txt; throw 'Bounded picker watchdog: host did not exit' }
           Get-Content wav-probe-stage/picker.stdout.txt
           Get-Content wav-probe-stage/picker.stderr.txt
-          if ($p.ExitCode -ne 0 -or !(Test-Path $env:AWE64_TEST_WAV_STATE_OUT)) { throw 'Picker or exact PCM/recall contract not passed' }
+          if ($p.ExitCode -ne 0 -or !(Test-Path $env:AWE64_TEST_WAV_STATE_OUT)) { throw 'Button or exact PCM/recall contract not passed' }
+          if (!(Select-String -Quiet -SimpleMatch 'REAL_VST3_WAV_BUTTON_DIALOG_BOUNDARY_EXACT_STEREO_PCM_SOURCE_DELETED_RECALL_PASS' wav-probe-stage/picker.stdout.txt)) { throw 'Required boundary evidence missing' }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
