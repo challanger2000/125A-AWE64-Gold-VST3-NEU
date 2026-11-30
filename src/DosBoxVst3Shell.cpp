@@ -297,7 +297,10 @@ bool DosBoxVst3Shell::requestSoundFont(const std::string& path,int expectedProgr
             sameSelection=requestedBank_==path&&requestedBankDigestValid_==haveBytes&&
                           (!haveBytes||requestedBankDigest_==digest)&&bool(embeddedBank_)==bool(embedded);
         }
-        if(sameSelection&&(!runtime_||!runtime_->finished()))return applyRecall();
+        // A stopped/quarantined resident may not have returned from main yet.
+        // Never acknowledge its old bank as a successful retry.
+        if(sameSelection&&(!runtime_||(!runtime_->finished()&&guestStatus_.load(std::memory_order_acquire)>=0)))
+            return applyRecall();
         // Non-RT transition owner pins lifetime while the cold resident
         // guest initializes. Prefer its normal resident reload over a
         // concurrent second startup. Cancellation never starts a guest.
@@ -312,6 +315,7 @@ bool DosBoxVst3Shell::requestSoundFont(const std::string& path,int expectedProgr
                 guestStatus_.store(-2,std::memory_order_release);
             }
         }
+        bool stagingFallback=false;
         if(runtime_&&haveBytes&&runtime_->residentReloadAvailable()){
             using State=integration::DosBoxRuntimeHost::ResidentState;
             auto* engine=runtime_.get(); // transitionMutex_ pins lifetime
@@ -319,44 +323,52 @@ bool DosBoxVst3Shell::requestSoundFont(const std::string& path,int expectedProgr
             const auto sampleRam=guest::sampleRamBytes(bytes);
             const bool large=bytes.size()>1024u*1024u||requestedBankBytes_.size()>1024u*1024u;
             lifecycle.unlock();
-            const auto slot=engine->stageResidentBank(bytes);
+            std::uint8_t slot=0;
+            try {slot=engine->stageResidentBank(bytes);}catch(...){}
             lifecycle.lock();
             if(cancel&&cancel->load(std::memory_order_acquire))return false;
-            if(!slot)return loadError("Error: Bank staging write failed; retry");
-            if(!engine->beginResidentBank(slot))return loadError("Error: Bank transfer not ready; retry");
-            guestStatus_.store(1,std::memory_order_release);
-            lifecycle.unlock();
-            const auto result=engine->waitResidentBank(large,cancel);
-            lifecycle.lock();
-            // After command submission cancellation cannot expose a stale
-            // catalog. Commit a final ACK or stop/quarantine an unresolved
-            // transfer; the superseding lifecycle runs after worker join.
-            if(result==State::Failed){
-                guestStatus_.store(-2,std::memory_order_release);
-                return loadError("Error: Bank transfer failed; select bank to retry");
-            }
-            try{
-                if(result==State::Loaded){
-                    publishCatalogLocked(std::move(candidate),&acceptedPath,&digest,&acceptedStarted,cancel!=nullptr,embedded);
-                    requestedBankBytes_.swap(bytes);
-                    startedSampleRamBytes_.store(sampleRam,std::memory_order_release);
-                    if(!applyRecall()){engine->failResidentBank();guestStatus_.store(-2,std::memory_order_release);return false;}
+            if(!slot||!engine->beginResidentBank(slot)){
+                // No destructive command was accepted. A missing, locked or
+                // damaged inactive staging file must not permanently disable
+                // subsequent imports. Fall through to the existing isolated
+                // runtime replacement; keep the accepted bank until ready.
+                stagingFallback=true;
+                std::fputs("AWE64_RESIDENT_BANK_STAGING_FALLBACK\n",stderr);
+            }else{
+                guestStatus_.store(1,std::memory_order_release);
+                lifecycle.unlock();
+                const auto result=engine->waitResidentBank(large,cancel);
+                lifecycle.lock();
+                // After command submission cancellation cannot expose a stale
+                // catalog. Commit a final ACK or stop/quarantine an unresolved
+                // transfer; the superseding lifecycle runs after worker join.
+                if(result==State::Failed){
+                    guestStatus_.store(-2,std::memory_order_release);
+                    return loadError("Error: Bank transfer failed; select bank to retry");
                 }
-                initialProgramSent_=false;absoluteSamplePosition_=0;
-                rateConverter_.reset();lastReverbType_=255;lastChorusType_=255;
-                if(!engine->finishResidentBank()){engine->failResidentBank();guestStatus_.store(-2,std::memory_order_release);return false;}
-                // Non-RT private resident test path: distinguish a real
-                // resident commit from successful full-runtime replacement.
-                if(result==State::Loaded)std::puts("AWE64_RESIDENT_BANK_COMMIT");
-                if(result==State::Loaded)return true;
-                return loadError("Error: Creative rejected bank; previous retained");
-            }catch(...){
-                engine->failResidentBank();guestStatus_.store(-2,std::memory_order_release);return false;
+                try{
+                    if(result==State::Loaded){
+                        publishCatalogLocked(std::move(candidate),&acceptedPath,&digest,&acceptedStarted,cancel!=nullptr,embedded);
+                        requestedBankBytes_.swap(bytes);
+                        startedSampleRamBytes_.store(sampleRam,std::memory_order_release);
+                        if(!applyRecall()){engine->failResidentBank();guestStatus_.store(-2,std::memory_order_release);return false;}
+                    }
+                    initialProgramSent_=false;absoluteSamplePosition_=0;
+                    rateConverter_.reset();lastReverbType_=255;lastChorusType_=255;
+                    if(!engine->finishResidentBank()){engine->failResidentBank();guestStatus_.store(-2,std::memory_order_release);return false;}
+                    // Non-RT private resident test path: distinguish a real
+                    // resident commit from successful full-runtime replacement.
+                    if(result==State::Loaded)std::puts("AWE64_RESIDENT_BANK_COMMIT");
+                    if(result==State::Loaded)return true;
+                    return loadError("Error: Creative rejected bank; previous retained");
+                }catch(...){
+                    engine->failResidentBank();guestStatus_.store(-2,std::memory_order_release);return false;
+                }
             }
         }
         if(runtime_) {
             if(!startRuntimeLocked(lifecycle,path,&bytes,&candidate,&retired,cancel,&acceptedPath,haveBytes?&digest:nullptr,embedded))
-                return loadError("Error: Bank engine startup failed; retry");
+                return loadError(stagingFallback?"Error: Bank staging and restart failed; retry":"Error: Bank engine startup failed; retry");
         } else publishCatalogLocked(std::move(candidate),&acceptedPath,haveBytes?&digest:nullptr,nullptr,cancel!=nullptr,embedded);
         requestedBankBytes_.swap(bytes);
         const bool applied=applyRecall();

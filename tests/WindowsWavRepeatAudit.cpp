@@ -4,6 +4,7 @@
 #include "WindowsVst3HostPcmSmoke.cpp"
 #undef main
 #include <mmsystem.h>
+#include <stdexcept>
 
 struct Bmp {
     std::vector<std::uint8_t> b;
@@ -45,6 +46,22 @@ int main(int argc,char** argv){
         if(!creative||std::strcmp(creative,"1")||!sdl||std::strcmp(sdl,"dummy"))
             return fail("Original test requires Creative-only and dummy SDL");
     }
+    const char* faultEnv=std::getenv("AWE64_AUDIT_MISSING_SLOT");
+    const bool missingSlot=faultEnv&&std::strcmp(faultEnv,"1")==0;
+    if(missingSlot&&!original)return fail("Missing-slot audit requires original resident mode");
+    const auto stagedDirs=[](){
+        wchar_t root[MAX_PATH+1]{};
+        const auto n=GetTempPathW(MAX_PATH,root);
+        if(!n||n>=MAX_PATH)throw std::runtime_error("GetTempPathW");
+        std::vector<std::filesystem::path> result;
+        for(const auto& item:std::filesystem::directory_iterator(root)){
+            const auto name=item.path().filename().wstring();
+            if(item.is_directory()&&name.size()>7&&name.rfind(L"AWE",0)==0&&item.path().extension()==L".tmp")
+                result.push_back(item.path());
+        }
+        return result;
+    };
+    const auto beforeStaging=missingSlot?stagedDirs():std::vector<std::filesystem::path>{};
     const auto out=std::filesystem::absolute(argv[2]);
     if(std::filesystem::exists(out/"base.bmp"))return fail("Refuse stale evidence");
     std::filesystem::create_directories(out);
@@ -183,12 +200,12 @@ int main(int argc,char** argv){
         return d.restore()&&ok;
     };
     unsigned failures=0;
-    auto sequence=[&](const char* label,const std::filesystem::path& file,bool valid,unsigned variant,bool paused=false){
+    auto sequence=[&](const char* label,const std::filesystem::path& file,bool valid,unsigned variant,bool paused=false,unsigned waitSeconds=8){
         auto old=state();const unsigned dirty=handler.dirtyCount;
         if(old.empty())return false;
         if(paused&&processor->setProcessing(false)!=S::kResultOk)return false;
         if(!choose(file))return false;
-        const auto until=Clock::now()+std::chrono::seconds(8);
+        const auto until=Clock::now()+std::chrono::seconds(waitSeconds);
         B now;bool accepted=false;
         while(Clock::now()<until){
             if(paused){pump();std::this_thread::sleep_for(std::chrono::milliseconds(12));}
@@ -238,8 +255,33 @@ int main(int argc,char** argv){
     const auto first=out/"first.wav",second=out/"second.wav",third=out/"third.wav",bad=out/"unsupported.wav";
     if(!makeWave(first,44100,0)||!makeWave(second,44100,1)||!makeWave(third,44100,2)||
        !makeWave(bad,96000,0))return fail("Independent WAV fixtures");
-    if(!sequence("ROM_to_A",first,true,0)||
-       !sequence("A_to_B",second,true,1)||
+    if(!sequence("ROM_to_A",first,true,0))return fail("First import harness");
+    if(missingSlot){
+        const auto accepted=state();
+        if(failures||!expectedPath(accepted,first)||!probeWavState(accepted,probeRead(first)))
+            return fail("Fault injection requires known accepted WAV");
+        const auto begin=65ull+probe32(accepted,25);
+        if(begin>=accepted.size())return fail("Embedded bank bounds");
+        const B active(accepted.begin()+static_cast<std::ptrdiff_t>(begin),accepted.end());
+        std::vector<std::filesystem::path> candidates;
+        for(const auto& dir:stagedDirs()){
+            if(std::find(beforeStaging.begin(),beforeStaging.end(),dir)!=beforeStaging.end())continue;
+            const auto a=dir/"BANKA.SF2",b=dir/"BANKB.SF2";
+            if(!std::filesystem::is_regular_file(a)||!std::filesystem::is_regular_file(b))continue;
+            const auto aBytes=probeRead(a),bBytes=probeRead(b);
+            if(aBytes.empty()||bBytes.empty())continue;
+            const bool aActive=aBytes==active,bActive=bBytes==active;
+            if(aActive!=bActive)candidates.push_back(aActive?b:a);
+        }
+        if(candidates.size()!=1)return fail("Missing-slot fixture identity ambiguous");
+        // Remove only the proven inactive file in this fresh isolated
+        // instance's disposable runtime, never the owner's source bank.
+        std::error_code ec;
+        if(!std::filesystem::remove(candidates.front(),ec)||ec||
+           std::filesystem::exists(candidates.front()))return fail("Missing-slot injection");
+        std::cout<<"WAV_MISSING_INACTIVE_SLOT_INJECTED\n";
+    }
+    if(!sequence("A_to_B",second,true,1,false,missingSlot?35u:8u)||
        !sequence("B_to_C",third,true,2)||
        !sequence("reject_96k",bad,false,0)||
        !sequence("retry_A",first,true,0))return fail("Sequence harness");
@@ -268,6 +310,7 @@ int main(int argc,char** argv){
        component->terminate()!=S::kResultOk)return fail("Teardown");
     processor->release();component->release();factory->release();
     if(!exit())return fail("Module exit");FreeLibrary(module);
+    if(missingSlot)std::cout<<"WAV_MISSING_INACTIVE_SLOT_RECOVERY "<<(failures?"FAIL":"PASS")<<"\n";
     std::cout<<"WAV_REPEAT_EXECUTED failures="<<failures<<"\n";
     return failures?1:0;
 }
