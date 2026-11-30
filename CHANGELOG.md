@@ -1,3 +1,10 @@
+## 30.11.2026 — V1.1 adversarial remediation (targeted PASS, overall NO-GO)
+
+- Permit prefetch ISA audition, preserve inactive output buffers, validate required UIDESC and SF2 sample metadata; improve WAV diagnostics and timer/retry handling.
+- Disable only the optional startup DOSBox mixer DC correction for authentic guest; exact literal added to embedded argument allowlist, all other checks retained. New engine built and pinned.
+- Recover pre-command resident staging failure using validated isolated runtime replacement; do not retry already submitted destructive command. Add injected inactive-slot deletion and WAV/SF2/ROM cross-switch regression.
+- Exact source edfcc8848fcf36628803940d309bff6c346db08d: native and portable run 46326954516 PASS; original cold, repeated/varied/missing-slot, ISA/PCB, A31/A32, ROM/dual, actual dialog and source-deleted recall all exit 0; SDK validator 47/47. A37 217 underrun frames in varied sequence under Wine remain open, actual owner-specific lockout cause unconfirmed, full independent audit and Studio Pro/ASIO not complete. No release or stable 1.0 changes. Evidence: docs/V11-REMEDIATION-2347049.md.
+
 ## 1.1 development — PCB dimmer and ISA audition (candidate, not verified)
 
 - Preserve the approved PCB artwork and add UI-only brightness control; C1/C2/C3/C4 audition through the original guest, with host MIDI priority and bounded release.
