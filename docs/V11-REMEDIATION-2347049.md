@@ -42,3 +42,7 @@ Product source edfcc8848fcf36628803940d309bff6c346db08d; [native and portable ru
 
 
 Independent 125A Plugin Tester v0.3.3 completed against this exact combined private product under Wine: 41 PASS / 0 WARNING / 0 FAIL, exit 0. Embedded Steinberg result 47/47. The report's generic RELEASE: PASS does not supersede the project NO-GO (A37, full independent audit, exact owner incident and Studio Pro/ASIO open).
+
+## A37 targeted repeat — 30 November, unchanged exact build
+
+Two fresh repetitions of the original varied WAV host against the same SHA-verified edfcc88 VST3 and 35ca795e Engine under Wine 10.0, with normal resident selection and no hash override. Both completed all WAV acceptance/rollback, exact PCM-state and tone checks, exit 0. First: 2632 measured blocks, 0 underrun frames, 0 dropped audio frames, 0 dropped MIDI events; log SHA256 e84988046987d41665ccf5b5e3eacae848a7092c39e6cd36e572974d8f34fdda. Second: 2633 blocks, 214 underrun frames, 0 dropped audio frames, 0 dropped MIDI events; log SHA256 f640049349bd3ed41255e23e491e7bdfedd200956b429a5a9ab333a0d197b797. Combined with earlier 217-frame occurrence, this is intermittent (2/3 observed varied runs), not a cleared defect. The aggregate counter does not localize it to a particular load, pause, or playback phase; actual audible impact and native Windows/ASIO causality remain unverified. No source or binary changes, no CI run. A37 open; NO-GO / PARTIAL remains.
