@@ -1,5 +1,9 @@
 # AKTUELLE VERSION – verbindlicher Stand
 
+## 30.11.2026 — V1.1 targeted remediation PASS / overall NO-GO (PARTIAL)
+
+Exact product edfcc8848fcf36628803940d309bff6c346db08d, module 818784e9308ed6e85a72042627412db4f941a624986f5c5543ae254df2e471e5, new pinned Engine 35ca795eeb38e1dba93fdb9da2e563a9f74f25774dfe04629725a9fbb8962e60. Native Windows build 46326954516 PASS; portable 37/37; original guest cold tests 2/2 clean; reproduced inactive bank file lockout repaired (12/12 sequence checkpoints PASS including WAV/SF2/ROM); varied and normal repeat, A31/A32, PCB/ISA, ROM, dual instance, actual Wine dialog and source-deleted recall all exit 0. SDK validator 47/47 exit 0. Exact owner's failure cause remains unconfirmed. A37 open: 217 underrun frames in varied sequence under Wine despite successful functional oracle, no drops. Native original DAW/ASIO and full independent audit still open. See docs/V11-REMEDIATION-2347049.md. No FINAL or new private package; stable 1.0 unchanged.
+
 ## V1.1 partial remediation — NO-GO (A35/A36 follow-up in progress)
 
 Exact tested product 71c9a18: A31–A34 targeted checks PASS, repeated WAV state/load checks PASS, original fixed-size PCM PASS, validator 47/47 and tester 41/0/0 under Wine. A35 cold right-channel DC FAIL; 13937db mixer-option attempt rejected by original engine argument preflight and reverted. A36 exact owner lockout remains unconfirmed despite improved diagnostics and retry handling. Full independent audit and Studio Pro/ASIO open. See docs/V11-REMEDIATION-2347049.md. No FINAL or new private package; stable 1.0 unchanged.
