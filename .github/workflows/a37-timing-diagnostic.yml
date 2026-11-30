@@ -1,0 +1,69 @@
+name: V1.1 A37 exact module callback timing diagnosis (test only)
+on:
+  push:
+    branches: ['develop/v1.1-wav-import']
+    paths: ['.github/workflows/a37-timing-diagnostic.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  exact-module-audit:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: AWE64-WAV-probe-edfcc8848fcf36628803940d309bff6c346db08d
+          run-id: 46326954516
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Pin the exact previously built binary
+        shell: pwsh
+        run: |
+          $bin='candidate/125A AWE64 Gold.vst3/Contents/x86_64-win/125A AWE64 Gold.vst3'
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $bin).Hash.ToLower() -ne '818784e9308ed6e85a72042627412db4f941a624986f5c5543ae254df2e471e5') {throw 'Exact module hash mismatch'}
+          if ((Get-Content candidate/BUILD-COMMIT.txt -Raw).Trim() -ne 'edfcc8848fcf36628803940d309bff6c346db08d') {throw 'Product commit mismatch'}
+          if ((Get-FileHash -Algorithm SHA256 candidate/native-imported-state.bin).Hash.ToLower() -ne '5b0e3ee8fba3a8e3b44f12829895d0b759de6f693d31c314f9d05880dd949b6a') {throw 'Exact WAV state mismatch'}
+      - name: Build ONLY the native audit host and synthetic ABI fixture
+        shell: pwsh
+        run: |
+          git clone --depth 1 --branch v3.7.12_build_20 --recurse-submodules --shallow-submodules https://github.com/steinbergmedia/vst3sdk.git "$env:RUNNER_TEMP\vst3sdk"
+          if ($LASTEXITCODE -ne 0) {throw 'SDK checkout'}
+          Add-Content CMakeLists.txt 'include(tests/a37-timing-targets.cmake)'
+          cmake -S . -B build-isa -G "Visual Studio 17 2022" -A x64 -DAWE64_BUILD_VST3_DEV=ON -DAWE64_VST3SDK="$env:RUNNER_TEMP\vst3sdk" -DBUILD_TESTING=OFF
+          if ($LASTEXITCODE -ne 0) {throw 'configure'}
+          cmake --build build-isa --config Release --target awe64_a37_timing_audit awe64_isa_synthetic_engine --parallel 2
+          if ($LASTEXITCODE -ne 0) {throw 'audit tool compile'}
+      - name: Native repeated WAV imports in one editor
+        shell: pwsh
+        run: |
+          $bundle=(Resolve-Path 'candidate/125A AWE64 Gold.vst3').Path
+          $bin=Join-Path $bundle 'Contents/x86_64-win/125A AWE64 Gold.vst3'
+          $engine=Get-ChildItem build-isa -Recurse -Filter Engine.dll -File | Select-Object -First 1
+          if (!$engine) {throw 'Missing test shim'}
+          Copy-Item $engine.FullName (Join-Path $bundle 'Contents/x86_64-win/Engine.dll')
+          python tests/MakeSyntheticDemoExe.py --bundle $bundle
+          if ($LASTEXITCODE -ne 0) {throw 'synthetic-only fixture staging'}
+          $exe=Get-ChildItem build-isa -Recurse -Filter awe64_a37_timing_audit.exe -File | Select-Object -First 1
+          if (!$exe) {throw 'Missing audit host'}
+          New-Item -ItemType Directory -Path evidence | Out-Null
+          $env:AWE64_ISA_AUDIT_DIR=(Resolve-Path evidence).Path
+          $env:AWE64_TEST_PERFORMANCE='1'
+          Copy-Item $exe.FullName evidence
+          Copy-Item candidate/native-imported-state.bin evidence
+          $env:AWE64_A37_JITTER_MS='35'
+          $env:AWE64_A37_JITTER_POLICY='0'
+          & $exe.FullName $bin $env:AWE64_ISA_AUDIT_DIR (Resolve-Path candidate/native-imported-state.bin).Path 2>&1 | Tee-Object evidence/native-audit.log
+          if ($LASTEXITCODE -ne 0) {throw 'V1.1 host contract failure (see explicit observations)'}
+          if (!(Select-String -Quiet -SimpleMatch 'WAV_REPEAT_EXECUTED failures=0' evidence/native-audit.log)) {throw 'Missing completed host contract evidence'}
+          if (!(Select-String -Quiet -SimpleMatch 'jitter_injected=1' evidence/native-audit.log)) {throw 'Missing deliberate scheduling fault'}
+          if (!(Test-Path evidence/callback-trace.csv)) {throw 'Missing timing trace'}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: AWE64-A37-timing-diagnostic
+          path: evidence
+          if-no-files-found: warn
+          retention-days: 7
