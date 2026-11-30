@@ -703,7 +703,7 @@ public:
         // Zero-sample queries do not start a deadline or open legacy MIDI.
         if(!authenticGuest_&&hostBlock==0)return uart;
         const auto target=demandLead_?static_cast<std::size_t>(demandLead_-2*rt::GuestDemandClock::maxTickFrames):
-            std::max<std::size_t>(576,std::min<std::size_t>(hostBlock,8192)+320);
+            guest::legacyPrimeFrames(hostBlock);
         const auto available=queues_?queues_->snapshot().audioFrames:0u;
         if(!firstPrimeCompleted_){
             startupSawUart_|=uart;

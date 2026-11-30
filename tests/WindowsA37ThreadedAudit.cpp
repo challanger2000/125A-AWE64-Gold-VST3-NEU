@@ -8,6 +8,12 @@
 #include <condition_variable>
 #include <mutex>
 #include <thread>
+#ifndef AWE64_A37_BLOCK
+#define AWE64_A37_BLOCK 512
+#endif
+static constexpr unsigned auditBlock=AWE64_A37_BLOCK;
+static_assert(auditBlock==64||auditBlock==512);
+static constexpr unsigned auditScale=512/auditBlock;
 
 struct Bmp {
     std::vector<std::uint8_t> b;
@@ -84,7 +90,7 @@ int main(int argc,char** argv){
     if(control->setComponentHandler(&handler)!=S::kResultOk)return fail("Host handler");
     V::ProcessSetup setup{};
     setup.processMode=V::kRealtime;setup.symbolicSampleSize=V::kSample32;
-    setup.sampleRate=44100.;setup.maxSamplesPerBlock=512;
+    setup.sampleRate=44100.;setup.maxSamplesPerBlock=auditBlock;
     if(component->activateBus(V::kAudio,V::kOutput,0,true)!=S::kResultOk||
        processor->setupProcessing(setup)!=S::kResultOk||
        component->setActive(true)!=S::kResultOk||processor->setProcessing(true)!=S::kResultOk)
@@ -94,27 +100,27 @@ int main(int argc,char** argv){
     // scheduler. Main/UI thread may do arbitrary work without producing
     // a fictitious catch-up burst of several blocks.
     using Clock=std::chrono::steady_clock;
-    const auto period=std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(512./44100.));
+    const auto period=std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(double(auditBlock)/44100.));
     const auto origin=Clock::now();
     const auto us=[](auto d){return std::chrono::duration_cast<std::chrono::microseconds>(d).count();};
     auto pump=[](){MSG m{};while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}};
-    struct Snapshot {std::array<float,512> l{},r{};std::uint64_t block=0,request=0;};
+    struct Snapshot {std::array<float,auditBlock> l{},r{};std::uint64_t block=0,request=0;};
     struct Timing {const char* bank;const char* phase;std::uint64_t block,request;long long start,gap,late,duration;unsigned missed,zeroLongest;};
-    constexpr std::size_t capacity=1024;
+    constexpr std::size_t capacity=1024*auditScale;
     std::vector<Snapshot> snapshots(capacity); // allocation before callbacks
-    std::vector<Timing> timings;timings.reserve(16000);
+    std::vector<Timing> timings;timings.reserve(16000*auditScale);
     std::atomic<std::uint64_t> written{0},read{0},pending{0};
     std::atomic<bool> workerFault{false};
     std::atomic<const char*> currentBank{"initial"},currentPhase{"initial"};
     std::mutex scheduleMutex;std::condition_variable scheduleCv;
     bool enabled=false,inFlight=false;
     std::uint64_t nextRequest=0,lastConsumed=0;
-    std::array<float,512> l{},r{}; // main-thread oracle copy, never callback buffers
+    std::array<float,auditBlock> l{},r{}; // main-thread oracle copy, never callback buffers
     std::jthread audio([&](std::stop_token stop){
-        std::array<float,512> al{},ar{};float* channels[2]={al.data(),ar.data()};
+        std::array<float,auditBlock> al{},ar{};float* channels[2]={al.data(),ar.data()};
         V::AudioBusBuffers output{};output.numChannels=2;output.channelBuffers32=channels;
         V::ProcessData data{};data.processMode=V::kRealtime;data.symbolicSampleSize=V::kSample32;
-        data.numSamples=512;data.numOutputs=1;data.outputs=&output;
+        data.numSamples=auditBlock;data.numOutputs=1;data.outputs=&output;
         MidiNoteHostEvents events;data.inputEvents=&events;
         Clock::time_point next{},previous{};
         std::uint64_t block=0;
@@ -149,7 +155,7 @@ int main(int argc,char** argv){
             const auto end=Clock::now();
             unsigned zeros=0,longest=0;
             bool valid=result==S::kResultOk;
-            for(unsigned i=0;i<512;++i){
+            for(unsigned i=0;i<auditBlock;++i){
                 valid=valid&&std::isfinite(al[i])&&std::isfinite(ar[i]);
                 if(al[i]==0.f&&ar[i]==0.f){++zeros;longest=std::max(longest,zeros);}else zeros=0;
             }
@@ -197,7 +203,7 @@ int main(int argc,char** argv){
         }
         return false;
     };
-    auto settle=[&](unsigned blocks){for(unsigned i=0;i<blocks;++i)if(!tick())return false;return true;};
+    auto settle=[&](unsigned blocks){for(unsigned i=0;i<blocks*auditScale;++i)if(!tick())return false;return true;};
     // No process callback before the first load: challenge cold/idle host.
     HWND parent=CreateWindowExW(0,L"STATIC",L"125A ISA black-box",WS_OVERLAPPEDWINDOW,
         0,0,1050,780,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
@@ -360,18 +366,18 @@ int main(int argc,char** argv){
             constexpr double pi=3.14159265358979323846;
             auto last=lastConsumed;
             unsigned longestVoicedZero=0;
-            for(unsigned k=0;k<48;++k){
+            for(unsigned k=0;k<48*auditScale;++k){
                 if(!tick()||lastConsumed!=last+1)return false;
                 last=lastConsumed;
-                if(k>=12&&k<40){
+                if(k>=12*auditScale&&k<40*auditScale){
                     unsigned z=0;
-                    for(unsigned n=0;n<512;++n)if(l[n]==0.f&&r[n]==0.f){
+                    for(unsigned n=0;n<auditBlock;++n)if(l[n]==0.f&&r[n]==0.f){
                         ++z;longestVoicedZero=std::max(longestVoicedZero,z);
                     }else z=0;
                 }
-                if(k>=12&&k<40)for(unsigned n=0;n<512;++n)for(unsigned ch=0;ch<2;++ch){
+                if(k>=12*auditScale&&k<40*auditScale)for(unsigned n=0;n<auditBlock;++n)for(unsigned ch=0;ch<2;++ch){
                     const double v=(ch?r:l)[n],hz=(ch&&variant!=2?735.:441.)+147.*variant;
-                    const double p=2*pi*hz*(512*k+n)/44100.;
+                    const double p=2*pi*hz*(auditBlock*k+n)/44100.;
                     power[ch]+=v*v;real[ch]+=v*std::cos(p);imag[ch]+=v*std::sin(p);
                 }
             }
@@ -428,14 +434,15 @@ int main(int argc,char** argv){
     std::ofstream trace(out/"threaded-callback-trace.csv");
     trace<<"bank,phase,block,request,start_us,gap_us,lateness_us,process_us,missed_host_periods,zero_longest\n";
     unsigned missed=0,shortGap=0,deadlineOverruns=0;long long maxProcess=0,maxLate=0;
+    const auto deadlineUs=us(period);
     for(const auto& t:timings){
         trace<<t.bank<<','<<t.phase<<','<<t.block<<','<<t.request<<','<<t.start<<','<<t.gap<<','<<t.late<<','<<t.duration<<','<<t.missed<<','<<t.zeroLongest<<'\n';
         missed+=t.missed;if(t.gap>0&&t.gap<2000)++shortGap;
-        if(t.duration>11610)++deadlineOverruns;
+        if(t.duration>deadlineUs)++deadlineOverruns;
         maxProcess=std::max(maxProcess,t.duration);maxLate=std::max(maxLate,t.late);
     }
     trace.close();if(!trace)return fail("Threaded callback trace");
-    std::cout<<"A37_THREADED_HOST blocks="<<timings.size()<<" missed_host_periods="<<missed<<" sub2ms="<<shortGap
+    std::cout<<"A37_THREADED_HOST buffer="<<auditBlock<<" blocks="<<timings.size()<<" missed_host_periods="<<missed<<" sub2ms="<<shortGap
              <<" callback_deadline_overruns="<<deadlineOverruns<<" max_process_us="<<maxProcess<<" max_late_us="<<maxLate<<"\n";
     // The existing functional marker remains independent from the
     // environmental scheduling qualification and internal PCM counters.
