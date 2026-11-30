@@ -56,7 +56,7 @@ int main(int argc,char** argv){
         std::vector<std::filesystem::path> result;
         for(const auto& item:std::filesystem::directory_iterator(root)){
             const auto name=item.path().filename().wstring();
-            if(item.is_directory()&&name.size()>7&&name.rfind(L"AWE",0)==0&&item.path().extension()==L".tmp")
+            if(item.is_directory()&&name.size()>7&&_wcsnicmp(name.c_str(),L"AWE",3)==0&&_wcsicmp(item.path().extension().c_str(),L".tmp")==0)
                 result.push_back(item.path());
         }
         return result;
@@ -200,9 +200,17 @@ int main(int argc,char** argv){
         return d.restore()&&ok;
     };
     unsigned failures=0;
-    auto sequence=[&](const char* label,const std::filesystem::path& file,bool valid,unsigned variant,bool paused=false,unsigned waitSeconds=8){
+    auto sequence=[&](const char* label,const std::filesystem::path& file,bool valid,unsigned variant,bool paused=false,unsigned waitSeconds=8,const B* sf2Digest=nullptr){
         auto old=state();const unsigned dirty=handler.dirtyCount;
         if(old.empty())return false;
+        auto correctState=[&](const B& v){
+            if(!sf2Digest)return expectedPath(v,file)&&probeWavState(v,probeRead(file));
+            if(v.size()<61||v[4]!=6||v[6]!=0||sf2Digest->size()!=32)return false;
+            const auto n=probe32(v,25);const auto u=file.u8string();
+            return n==u.size()&&61ull+n==v.size()&&
+                std::memcmp(v.data()+29,u.data(),n)==0&&
+                std::memcmp(v.data()+29+n,sf2Digest->data(),32)==0;
+        };
         if(paused&&processor->setProcessing(false)!=S::kResultOk)return false;
         if(!choose(file))return false;
         const auto until=Clock::now()+std::chrono::seconds(waitSeconds);
@@ -211,7 +219,7 @@ int main(int argc,char** argv){
             if(paused){pump();std::this_thread::sleep_for(std::chrono::milliseconds(12));}
             else if(!tick())return false;
             now=state();if(now.empty())return false;
-            if(valid&&now!=old&&expectedPath(now,file)&&probeWavState(now,probeRead(file))){accepted=true;break;}
+            if(valid&&now!=old&&correctState(now)){accepted=true;break;}
             if(!valid&&now!=old)break;
             if(!valid&&Clock::now()+std::chrono::seconds(6)>until)break;
         }
@@ -221,7 +229,7 @@ int main(int argc,char** argv){
         }
         if(!settle(64))return false;
         now=state();
-        const bool correct=valid?(accepted&&now!=old&&expectedPath(now,file)&&probeWavState(now,probeRead(file))&&handler.dirtyCount==dirty+1):
+        const bool correct=valid?(accepted&&now!=old&&correctState(now)&&handler.dirtyCount==dirty+1):
             (now==old&&handler.dirtyCount==dirty);
         std::cout<<"WAV_REPEAT "<<label<<" valid="<<valid<<" accepted="<<accepted<<" stateBytes="<<now.size()
                  <<" dirtyDelta="<<handler.dirtyCount-dirty<<" paused="<<paused<<" result="<<(correct?"PASS":"FAIL")<<"\n";
@@ -256,13 +264,20 @@ int main(int argc,char** argv){
     if(!makeWave(first,44100,0)||!makeWave(second,44100,1)||!makeWave(third,44100,2)||
        !makeWave(bad,96000,0))return fail("Independent WAV fixtures");
     if(!sequence("ROM_to_A",first,true,0))return fail("First import harness");
+    const auto accepted=state();
+    if(failures||!expectedPath(accepted,first)||!probeWavState(accepted,probeRead(first)))
+        return fail("Cross-format/fault injection requires known accepted WAV");
+    const auto begin=65ull+probe32(accepted,25);
+    if(begin>=accepted.size())return fail("Embedded bank bounds");
+    const B active(accepted.begin()+static_cast<std::ptrdiff_t>(begin),accepted.end());
+    const B firstDigest(accepted.begin()+static_cast<std::ptrdiff_t>(begin-36),accepted.begin()+static_cast<std::ptrdiff_t>(begin-4));
+    // Preserve the verified canonical sample bank as an external SF2 for
+    // WAV->SF2->WAV. Its digest and expected first WAV tone are known.
+    const auto externalSf2=out/"first-as-sf2.sf2";
+    {std::ofstream f(externalSf2,std::ios::binary|std::ios::trunc);
+     f.write(reinterpret_cast<const char*>(active.data()),active.size());
+     f.close();if(!f)return fail("SF2 fixture");}
     if(missingSlot){
-        const auto accepted=state();
-        if(failures||!expectedPath(accepted,first)||!probeWavState(accepted,probeRead(first)))
-            return fail("Fault injection requires known accepted WAV");
-        const auto begin=65ull+probe32(accepted,25);
-        if(begin>=accepted.size())return fail("Embedded bank bounds");
-        const B active(accepted.begin()+static_cast<std::ptrdiff_t>(begin),accepted.end());
         std::vector<std::filesystem::path> candidates;
         for(const auto& dir:stagedDirs()){
             if(std::find(beforeStaging.begin(),beforeStaging.end(),dir)!=beforeStaging.end())continue;
@@ -302,7 +317,9 @@ int main(int argc,char** argv){
     if(!settle(64))return fail("ROM settle");
     const bool romPass=rom&&handler.dirtyCount==dirty+1;
     std::cout<<"WAV_REPEAT ROM_restore "<<(romPass?"PASS":"FAIL")<<"\n";if(!romPass)++failures;
-    if(!sequence("ROM_to_WAV_again",first,true,3))return fail("ROM retry harness");
+    if(!sequence("ROM_to_WAV_again",first,true,3)||
+       !sequence("WAV_to_SF2",externalSf2,true,0,false,8,&firstDigest)||
+       !sequence("SF2_to_WAV",third,true,2))return fail("ROM/SF2/WAV cross-switch harness");
     if(handler.badDirty)return fail("Dirty wrong thread");
     if(!close())return fail("Close editor");
     DestroyWindow(parent);control->setComponentHandler(nullptr);control->release();

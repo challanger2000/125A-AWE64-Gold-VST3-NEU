@@ -299,12 +299,12 @@ public:
             }
             if(residentMode_){
                 // The normal private installation uses the exact Engine
-                // from the previously measured, cached ce4e300 candidate.
+                // qualified in V1.1 engine-only build c6b10c3.
                 // Only an explicit diagnostic opt-in permits a separately
                 // verified reference hash. Do not silently downgrade.
                 const char* expected=residentRequested?
                     std::getenv("AWE64_TEST_RESIDENT_ENGINE_SHA256"):nullptr;
-                if(!expected)expected="11353683854937df4690355b88fb85cfbac3395d1fc14a3021097909121a4ad4";
+                if(!expected)expected="35ca795eeb38e1dba93fdb9da2e563a9f74f25774dfe04629725a9fbb8962e60";
                 if(!sha256Matches(isolated,expected)){stop();return false;}
             }
             module_=LoadLibraryExW(isolated.c_str(),nullptr,
